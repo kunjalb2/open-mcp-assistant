@@ -1,11 +1,14 @@
 """OpenRouter LLM client for MCP chat application."""
 import os
+import json
 import logging
-from typing import Any, AsyncGenerator, Optional
+import asyncio
+from typing import Any, AsyncGenerator, Optional, List
 from openai import AsyncOpenAI
 
 from app.config import config
 from app.mcp.protocol import MCPTool, MCPToolCall
+from app.approval import approval_store
 
 # Configure logger
 logger = logging.getLogger(__name__)
@@ -134,13 +137,15 @@ class OpenRouterClient:
         tools: list[MCPTool],
         tool_executor: callable,
     ) -> AsyncGenerator[str, None]:
-        """Get chat completion with automatic tool execution.
+        """Get chat completion with automatic tool execution and HITL support.
 
         This handles the full flow:
         1. Send message to LLM
-        2. If tool calls are made, execute them
-        3. Send tool results back
-        4. Stream final response
+        2. If tool calls are made, check if any require approval
+        3. For approval-required tools, create requests and wait for user
+        4. Execute approved tools, skip denied ones
+        5. Send tool results back
+        6. Stream final response
 
         Args:
             messages: Conversation messages
@@ -158,10 +163,11 @@ class OpenRouterClient:
         logger.info("=" * 60)
 
         formatted_tools = self._format_tools(tools)
+        user_message = messages[-1]["content"] if messages else ""
 
         # Step 1: Initial request
         logger.info("📤 Step 1: Sending initial request to LLM")
-        logger.debug(f"   User message: {messages[-1]['content'][:100]}")
+        logger.debug(f"   User message: {user_message[:100]}")
 
         response = await self.client.chat.completions.create(
             model=self.model,
@@ -184,32 +190,106 @@ class OpenRouterClient:
                 ]
             })
 
-            # Step 3: Execute each tool call
-            logger.info("⚙️  Step 3: Executing tools...")
-            for i, tool_call in enumerate(message.tool_calls, 1):
-                function_name = tool_call.function.name
-                function_args = tool_call.function.arguments
+            # Step 2.5: Check for approval requirements and handle HITL
+            approval_requests = []
+            tool_calls_to_execute = []
 
-                logger.info(f"   [{i}/{len(message.tool_calls)}] Calling: {function_name}")
-                logger.debug(f"      Arguments: {function_args[:200]}")
+            for tool_call in message.tool_calls:
+                tool_name = tool_call.function.name
+                tool = next((t for t in tools if t.name == tool_name), None)
 
-                # Execute the tool
-                try:
-                    import json
-                    result = await tool_executor(function_name, json.loads(function_args))
-                    tool_result = json.dumps({"result": result})
-                    logger.info(f"      ✅ Tool succeeded")
-                    logger.debug(f"      Result: {tool_result[:200]}")
-                except Exception as e:
-                    tool_result = json.dumps({"error": str(e)})
-                    logger.error(f"      ❌ Tool failed: {str(e)}")
+                if tool and tool.requiresApproval:
+                    # Create approval request
+                    logger.info(f"⚠️  Tool '{tool_name}' requires approval")
+                    try:
+                        args = json.loads(tool_call.function.arguments)
+                    except json.JSONDecodeError:
+                        args = {"raw_arguments": tool_call.function.arguments}
 
-                # Add tool result message
-                messages.append({
-                    "role": "tool",
-                    "tool_call_id": tool_call.id,
-                    "content": tool_result
-                })
+                    request = approval_store.create_request(
+                        tool_id=tool_call.id,
+                        tool_name=tool_name,
+                        tool_description=tool.description,
+                        arguments=args,
+                        user_message=user_message,
+                    )
+                    approval_requests.append(request)
+                else:
+                    # No approval needed, can execute directly
+                    tool_calls_to_execute.append(tool_call)
+
+            # If we have approval requests, notify user and wait
+            if approval_requests:
+                logger.info(f"⏳ Step 2.6: Waiting for {len(approval_requests)} approval(s)")
+                yield self._format_approval_request(approval_requests)
+
+                # Wait for approvals (polling)
+                await self._wait_for_approvals([r.request_id for r in approval_requests])
+
+                # Check which requests were approved
+                for request in approval_requests:
+                    status = approval_store.get_status_for_tool_call(request.tool_id)
+
+                    if status == "approved":
+                        # Find the corresponding tool_call and add it to execute list
+                        tool_call = next(
+                            (tc for tc in message.tool_calls if tc.id == request.tool_id),
+                            None
+                        )
+                        if tool_call:
+                            tool_calls_to_execute.append(tool_call)
+                            logger.info(f"   ✅ Tool '{request.tool_name}' approved")
+                    elif status == "denied":
+                        logger.info(f"   ❌ Tool '{request.tool_name}' denied")
+                        # Add a tool result message indicating denial
+                        messages.append({
+                            "role": "tool",
+                            "tool_call_id": request.tool_id,
+                            "content": json.dumps({
+                                "error": f"Tool execution was denied by user.",
+                                "denied": True
+                            })
+                        })
+                    elif status == "expired":
+                        logger.info(f"   ⏰ Tool '{request.tool_name}' approval expired")
+                        messages.append({
+                            "role": "tool",
+                            "tool_call_id": request.tool_id,
+                            "content": json.dumps({
+                                "error": f"Tool approval request expired.",
+                                "expired": True
+                            })
+                        })
+
+                    # Complete the request
+                    approval_store.complete_request(request.request_id)
+
+            # Step 3: Execute approved tool calls
+            if tool_calls_to_execute:
+                logger.info(f"⚙️  Step 3: Executing {len(tool_calls_to_execute)} approved tool(s)...")
+                for i, tool_call in enumerate(tool_calls_to_execute, 1):
+                    function_name = tool_call.function.name
+                    function_args = tool_call.function.arguments
+
+                    logger.info(f"   [{i}/{len(tool_calls_to_execute)}] Calling: {function_name}")
+                    logger.debug(f"      Arguments: {function_args[:200]}")
+
+                    # Execute the tool
+                    try:
+                        result = await tool_executor(function_name, json.loads(function_args))
+                        tool_result = json.dumps({"result": result})
+                        logger.info(f"      ✅ Tool succeeded")
+                        logger.debug(f"      Result: {tool_result[:200]}")
+                    except Exception as e:
+                        tool_result = json.dumps({"error": str(e)})
+                        logger.error(f"      ❌ Tool failed: {str(e)}")
+
+                    # Add tool result message
+                    messages.append({
+                        "role": "tool",
+                        "tool_call_id": tool_call.id,
+                        "content": tool_result
+                    })
 
             # Step 4: Get final streaming response
             logger.info("📤 Step 4: Sending tool results back to LLM")
@@ -263,6 +343,68 @@ class OpenRouterClient:
             logger.info(f"   Total characters: {total_chars}")
 
         logger.info("=" * 60)
+
+    def _format_approval_request(self, requests: List) -> str:
+        """Format approval requests for user display.
+
+        Args:
+            requests: List of ApprovalRequest objects
+
+        Returns:
+            Formatted markdown string
+        """
+        lines = ["\n\n🔔 **Human Approval Required**\n"]
+        lines.append("The following actions require your approval:\n")
+
+        for i, request in enumerate(requests, 1):
+            lines.append(f"**{i}. {request.tool_description}**\n")
+            lines.append("```json")
+            lines.append(json.dumps(request.arguments, indent=2))
+            lines.append("```\n")
+            lines.append(f"**Approval ID:** `{request.request_id}`\n\n")
+
+        lines.append("**Available Actions:**")
+        lines.append("- ✅ **Approve**: Click the Approve button to execute")
+        lines.append("- ❌ **Deny**: Click the Deny button to skip")
+        lines.append("- ⏰ **Timeout**: Requests expire in 5 minutes\n")
+        lines.append("*Please use the approval popup to respond.*\n")
+
+        return "\n".join(lines)
+
+    async def _wait_for_approvals(self, request_ids: List[str]) -> None:
+        """Wait for all approval requests to be processed.
+
+        Args:
+            request_ids: List of approval request IDs to wait for
+        """
+        timeout = 300  # 5 minutes
+        poll_interval = 2  # Poll every 2 seconds
+        elapsed = 0
+
+        logger.info(f"⏳ Waiting for approvals (timeout: {timeout}s)")
+
+        while elapsed < timeout:
+            await asyncio.sleep(poll_interval)
+            elapsed += poll_interval
+
+            # Check if all requests are processed
+            all_processed = True
+
+            for request_id in request_ids:
+                request = approval_store.get_request(request_id)
+                if request and request.status == "pending":
+                    all_processed = False
+                    break
+
+            if all_processed:
+                logger.info(f"✅ All approvals processed in {elapsed}s")
+                break
+
+            if elapsed % 30 == 0:
+                logger.debug(f"   Still waiting... ({elapsed}/{timeout}s)")
+
+        if elapsed >= timeout:
+            logger.warning(f"⏰ Approval timeout after {timeout}s")
 
 
 # Singleton instance

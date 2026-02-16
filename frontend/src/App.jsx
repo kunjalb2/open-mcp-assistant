@@ -2,6 +2,7 @@ import { useMCPServer } from './hooks/useMCPServer';
 import { MessageList } from './components/MessageList';
 import { ChatInput } from './components/ChatInput';
 import { ThemeToggle } from './components/ThemeToggle';
+import { ApprovalPopup } from './components/ApprovalPopup';
 
 /**
  * Main App component for MCP Chat Application
@@ -16,12 +17,15 @@ export default function App() {
     sendMessage,
     clearMessages,
     cancelRequest,
+    pendingApprovals,
+    approvalsNeeded,
+    handleApprovalComplete,
   } = useMCPServer();
 
   return (
-    <div className="flex flex-col h-full bg-gradient-to-br from-gray-50 to-gray-100 dark:from-gray-900 dark:to-gray-950 transition-colors duration-300">
+    <div className="flex flex-col h-screen bg-gradient-to-br from-gray-50 to-gray-100 dark:from-gray-900 dark:to-gray-950 transition-colors duration-300">
       {/* Header with glassmorphism effect */}
-      <header className="glass border-b border-white/10">
+      <header className="glass border-b border-white/10 flex-shrink-0">
         <div className="flex justify-between items-center px-6 py-4 max-w-6xl mx-auto w-full">
           {/* Header left: Logo and status */}
           <div className="flex items-center gap-3">
@@ -60,7 +64,7 @@ export default function App() {
       </header>
 
       {/* Main content area */}
-      <main className="flex-1 overflow-hidden">
+      <main className="flex-1 flex flex-col min-h-0">
         <MessageList
           messages={messages}
           streamingContent={currentStreamingContent}
@@ -76,6 +80,14 @@ export default function App() {
           onCancel={cancelRequest}
         />
       </footer>
+
+      {/* Approval popup for HITL */}
+      {approvalsNeeded && pendingApprovals.length > 0 && (
+        <ApprovalPopup
+          approvals={pendingApprovals}
+          onComplete={handleApprovalComplete}
+        />
+      )}
     </div>
   );
 }

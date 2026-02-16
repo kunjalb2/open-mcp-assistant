@@ -1,4 +1,5 @@
 """Home Loan Interest Calculator tool for MCP chat application."""
+
 from app.tools.base import BaseTool
 
 
@@ -20,21 +21,28 @@ class HomeLoanCalculatorTool(BaseTool):
             "properties": {
                 "loan_amount": {
                     "type": "number",
-                    "description": "The principal loan amount, e.g. 500000 for $500,000"
+                    "description": "The principal loan amount, e.g. 500000 for $500,000",
                 },
                 "years": {
                     "type": "number",
-                    "description": "The loan term in years, e.g. 30 for a 30-year mortgage"
+                    "description": "The loan term in years, e.g. 30 for a 30-year mortgage",
                 },
                 "interest_rate": {
                     "type": "number",
-                    "description": "The annual interest rate as a percentage, e.g. 6.5 for 6.5%"
-                }
+                    "description": "The annual interest rate as a percentage, e.g. 6.5 for 6.5%",
+                },
             },
-            "required": ["loan_amount", "years", "interest_rate"]
+            "required": ["loan_amount", "years", "interest_rate"],
         }
 
-    async def execute(self, loan_amount: float, years: float, interest_rate: float, **kwargs) -> dict:
+    @property
+    def requires_approval(self) -> bool:
+        """This tool requires human approval."""
+        return False
+
+    async def execute(
+        self, loan_amount: float, years: float, interest_rate: float, **kwargs
+    ) -> dict:
         """Calculate home loan details using standard amortization formula.
 
         Args:
@@ -81,5 +89,5 @@ class HomeLoanCalculatorTool(BaseTool):
                 f"• Monthly Payment (EMI): ${round(monthly_payment, 2):,.2f}\n"
                 f"• Total Interest: ${round(total_interest, 2):,.2f}\n"
                 f"• Total Amount Payable: ${round(total_payment, 2):,.2f}"
-            )
+            ),
         }

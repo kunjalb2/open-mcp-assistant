@@ -64,7 +64,19 @@ Frontend → POST /api/chat → FastAPI
                  LLM returns tool_call?       │
                     │ Yes                     │
                     ↓                         │
-              Execute tool(s) ────────────────┤
+              Tool requires approval? ────────┤
+                    │ Yes    │ No              │
+                    ↓        │                 │
+          Create approval request             │
+                    │        │                 │
+                    ↓        │                 │
+          Stream approval notice              │
+                    │        │                 │
+                    ↓        │                 │
+          Wait for user decision              │
+                    │        │                 │
+                    ↓        │                 │
+          Execute (if approved) ──────────────┤
                     ↓                         │
               Send tool results ──────────────┤
                     ↓                         │
@@ -80,7 +92,7 @@ Frontend → POST /api/chat → FastAPI
 Standard JSON-RPC 2.0 with MCP-specific models:
 - `JSONRPCRequest`: Base request with `jsonrpc`, `id`, `method`, `params`
 - `JSONRPCResponse`: Response with `result` or `error`
-- `MCPTool`: Tool definition with `name`, `description`, `inputSchema`
+- `MCPTool`: Tool definition with `name`, `description`, `inputSchema`, `requiresApproval`
 - `MCPErrorCode`: Standard error codes (-32700 to -32603)
 
 ### MCP Server (`app/mcp/server.py`)
@@ -112,10 +124,14 @@ def name(self) -> str: ...
 def description(self) -> str: ...
 @property
 def input_schema(self) -> dict: ...  # JSON Schema
+@property
+def requires_approval(self) -> bool: ...  # Default: False
 async def execute(self, **kwargs) -> dict: ...
 ```
 
 The `input_schema` must be valid JSON Schema - it's used by the LLM to validate parameters before calling the tool.
+
+The `requires_approval` property (default `False`) indicates whether the tool requires human approval before execution. Tools that perform sensitive operations (email, file deletion, etc.) should return `True`.
 
 ### Tool Registration Pattern
 
@@ -137,6 +153,93 @@ To add a tool:
 - Structured response with location, temperature, condition
 - Input validation via JSON Schema
 
+### Home Loan Calculator Tool
+
+`app/tools/loan_calculator.py` demonstrates:
+- Financial calculation using standard amortization formula
+- Required parameters: `loan_amount`, `years`, `interest_rate`
+- Formatted output with currency values and descriptions
+
+### Send Email Tool (Approval Required)
+
+`app/tools/email_tool.py` demonstrates:
+- Mock email sending requiring human approval before execution
+- `requires_approval` returns `True` to trigger HITL flow
+- Required parameters: `to`, `subject`, `body`
+
+## Human-in-the-Loop (HITL) System
+
+The HITL system adds human oversight for sensitive tool executions. When an AI requests a tool that requires approval, the system pauses and waits for user confirmation.
+
+### Architecture Components
+
+**Approval Store (`app/approval.py`):**
+- `ApprovalRequest` model tracks request lifecycle (pending → approved/denied/expired → completed)
+- `ApprovalStore` provides in-memory storage with 5-minute timeout
+- Automatic cleanup of expired requests
+
+**Request Flow with HITL:**
+```
+User: "Send email to john@example.com"
+    ↓
+LLM decides to call send_email tool
+    ↓
+Backend checks requires_approval=True
+    ↓
+Creates approval request → Streams "🔔 Human Approval Required"
+    ↓
+Frontend polls GET /api/approvals/pending
+    ↓
+ApprovalPopup appears with tool details
+    ↓
+User clicks Approve/Deny → POST /api/approve
+    ↓
+Backend executes (or skips) tool → Continues chat
+```
+
+### Creating Approval-Required Tools
+
+```python
+class MySensitiveTool(BaseTool):
+    @property
+    def name(self) -> str:
+        return "sensitive_operation"
+
+    @property
+    def description(self) -> str:
+        return "Performs a sensitive operation"
+
+    @property
+    def input_schema(self) -> dict:
+        return {
+            "type": "object",
+            "properties": {
+                "target": {"type": "string"},
+            },
+            "required": ["target"],
+        }
+
+    @property
+    def requires_approval(self) -> bool:
+        return True  # Trigger HITL flow
+
+    async def execute(self, target: str) -> dict:
+        return {"success": True, "target": target}
+```
+
+### HITL API Endpoints
+
+- `GET /api/approvals/pending` - Returns all pending approval requests
+- `POST /api/approve` - Submit approval decision (`{request_id, approved}`)
+
+### Frontend Integration
+
+The frontend automatically detects approval requests in the SSE stream and polls for pending approvals. Key components:
+
+- `frontend/src/api/approvalsClient.js` - API client for approval endpoints
+- `frontend/src/components/ApprovalPopup.jsx` - Modal for displaying approvals
+- `frontend/src/hooks/useMCPServer.js` - Manages approval polling state
+
 ## LLM Integration
 
 ### OpenRouter Client (`app/llm/openrouter_client.py`)
@@ -148,7 +251,12 @@ Uses `AsyncOpenAI` from the `openai` package with:
 **Critical method**: `chat_completion_with_tools()`
 1. Formats MCP tools as OpenAI function calls
 2. Sends initial message with tools
-3. If LLM returns `tool_calls`, executes each via `tool_executor`
+3. If LLM returns `tool_calls`:
+   - Checks if tools require approval (`requiresApproval` flag)
+   - Creates approval requests for sensitive tools
+   - Yields formatted approval message to frontend
+   - Polls for approval status (2s intervals, 5min timeout)
+   - Executes only approved tools, handles denied gracefully
 4. Sends tool results back to LLM
 5. Streams final response token-by-token
 
@@ -156,7 +264,7 @@ The `tool_executor` callback is passed from `mcp_server.process_chat_message()` 
 
 ### Model Configuration
 
-Default model: `openai/gpt-4o-mini` in `app/config.py`. Change `DEFAULT_MODEL` to use any OpenRouter-supported model.
+Default model: `z-ai/glm-4.7-flash` in `app/config.py`. Change `DEFAULT_MODEL` to use any OpenRouter-supported model.
 
 ## Frontend Architecture
 
@@ -225,11 +333,13 @@ Custom theme extends:
 
 ## Key Design Patterns
 
-1. **Singleton instances**: `mcp_server`, `llm_client`, `mcpClient` - created once at module import
+1. **Singleton instances**: `mcp_server`, `llm_client`, `mcpClient`, `approval_store` - created once at module import
 2. **Async generators**: Used throughout for streaming (LLM responses, SSE)
 3. **Pydantic models**: All request/response validation via `pydantic.BaseModel`
 4. **Tool executor callback**: Decouples LLM layer from tool layer
 5. **Theme context**: `next-themes` provides dark/light mode with localStorage persistence
+6. **HITL polling**: Frontend polls `/api/approvals/pending` every 2 seconds when approval requests detected
+7. **Approval lifecycle**: Request created → pending → approved/denied/expired → completed
 
 ## Common Tasks
 
@@ -260,6 +370,22 @@ If Tailwind classes don't work:
 4. For react-markdown: Wrap in div, don't use className prop
 5. Clear vite cache: `rm -rf node_modules/.vite`
 
+## Docker Deployment
+
+Dockerfiles are provided for both backend and frontend:
+
+```bash
+# Build and run backend
+cd backend
+docker build -t mcp-backend .
+docker run -p 8000:8000 --env-file .env mcp-backend
+
+# Build and run frontend
+cd frontend
+docker build -t mcp-frontend .
+docker run -p 5173:5173 mcp-frontend
+```
+
 ## Testing API Endpoints
 
 Swagger/OpenAPI spec: `openapi.yaml`
@@ -270,11 +396,15 @@ Quick test with curl:
 # Health check
 curl http://localhost:8000/health
 
-# List tools
+# List tools (includes requiresApproval flag)
 curl http://localhost:8000/api/tools
 
 # Send message (streaming - use -N to disable buffering)
 curl -N http://localhost:8000/api/chat \
   -H "Content-Type: application/json" \
   -d '{"message": "What'\''s the weather in Tokyo?"}'
+
+# Test HITL flow (requires frontend for full approval flow)
+curl http://localhost:8000/api/approvals/pending
+```
 ```

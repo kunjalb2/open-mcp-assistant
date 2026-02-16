@@ -15,6 +15,7 @@ from app.mcp.protocol import (
     JSONRPCError,
     MCPErrorCode,
 )
+from app.approval import approval_store
 
 # Configure logging
 logging.basicConfig(
@@ -30,6 +31,13 @@ class ChatMessage(BaseModel):
 
     message: str
     conversation_history: list[dict] | None = None
+
+
+class ApprovalDecision(BaseModel):
+    """User's approval decision for a tool execution."""
+
+    request_id: str
+    approved: bool
 
 
 @asynccontextmanager
@@ -192,6 +200,75 @@ async def list_tools():
     tools = mcp_server.get_tools()
     logger.info(f"   Returning {len(tools)} available tools")
     return {"tools": [tool.model_dump() for tool in tools]}
+
+
+@app.get("/api/approvals/pending")
+async def get_pending_approvals():
+    """Get all pending approval requests.
+
+    Returns a list of approval requests that are waiting for user action.
+    """
+    logger.debug("🔔 Pending approvals requested")
+    approval_store.cleanup()
+    pending = approval_store.get_all_pending()
+
+    logger.info(f"   Returning {len(pending)} pending approval(s)")
+
+    return {
+        "approvals": [
+            {
+                "request_id": req.request_id,
+                "tool_name": req.tool_name,
+                "tool_id": req.tool_id,
+                "arguments": req.arguments,
+                "tool_description": req.tool_description,
+                "user_message": req.user_message,
+                "created_at": req.created_at.isoformat(),
+                "expires_at": req.expires_at.isoformat(),
+                "status": req.status,
+            }
+            for req in pending
+        ]
+    }
+
+
+@app.post("/api/approve")
+async def handle_approval(decision: ApprovalDecision):
+    """Handle user's approval decision for a pending tool execution.
+
+    Args:
+        decision: User's approval decision (request_id and approved boolean)
+
+    Returns:
+        Status of the approval action
+    """
+    logger.info(f"🔔 Approval decision received: {decision.request_id} -> {'APPROVE' if decision.approved else 'DENY'}")
+
+    approval_store.cleanup()
+
+    if decision.approved:
+        success = approval_store.approve_request(decision.request_id)
+        if success:
+            logger.info(f"   ✅ Request {decision.request_id} approved")
+        else:
+            logger.warning(f"   ❌ Could not approve request {decision.request_id}")
+    else:
+        success = approval_store.deny_request(decision.request_id)
+        if success:
+            logger.info(f"   ✅ Request {decision.request_id} denied")
+        else:
+            logger.warning(f"   ❌ Could not deny request {decision.request_id}")
+
+    if not success:
+        raise HTTPException(
+            status_code=404,
+            detail="Approval request not found, expired, or already processed"
+        )
+
+    return {
+        "status": "approved" if decision.approved else "denied",
+        "request_id": decision.request_id
+    }
 
 
 if __name__ == "__main__":

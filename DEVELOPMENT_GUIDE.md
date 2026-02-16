@@ -765,6 +765,453 @@ async def get_response_stream():
 
 ---
 
+## Human-in-the-Loop (HITL) Approval System
+
+The HITL system allows certain tools to require human approval before execution. This is critical for sensitive operations like sending emails, deleting data, or making API calls.
+
+### Why HITL?
+
+**Without HITL:**
+```
+User: "Send email to john@example.com"
+    ↓
+AI: Immediately sends email ❌ (No control!)
+```
+
+**With HITL:**
+```
+User: "Send email to john@example.com"
+    ↓
+AI: "I'll send an email. Please approve."
+    ↓
+User: [Clicks Approve]
+    ↓
+AI: Sends email ✅ (With control!)
+```
+
+### HITL Architecture
+
+```
+Tool Execution Decision Flow:
+┌─────────────────────────────────────┐
+│ LLM requests tool execution        │
+└─────────────────────────────────────┘
+                │
+                ▼
+        ┌───────────────┐
+        │ Tool requires │
+        │  approval?   │
+        └───────┬───────┘
+                │
+        ┌───────┴────────┐
+        │ Yes            │ No
+        ▼                ▼
+┌───────────────┐  ┌──────────────┐
+│ Create        │  │ Execute      │
+│ approval      │  │ immediately  │
+│ request      │  └──────────────┘
+└───────────────┘
+        │
+        ▼
+┌───────────────┐
+│ Stream notice │
+│ to frontend   │
+└───────────────┘
+        │
+        ▼
+┌───────────────┐
+│ Wait for user │
+│ decision      │
+└───────────────┘
+        │
+    ┌───┴───┐
+    │       │
+  Yes      No
+    │       │
+    ▼       ▼
+┌──────┐ ┌──────┐
+│ Exec │ │ Skip │
+│ ute  │ │ tool │
+└──────┘ └──────┘
+```
+
+### Backend Implementation
+
+#### 1. Approval System (`app/approval.py`)
+
+**Why:** Centralized management of approval requests.
+
+```python
+from pydantic import BaseModel
+from datetime import datetime, timedelta
+from typing import Dict, List
+
+class ApprovalRequest(BaseModel):
+    """Represents a pending approval request."""
+    request_id: str
+    tool_name: str
+    tool_id: str
+    arguments: Dict
+    user_message: str
+    tool_description: str
+    status: str = "pending"  # pending, approved, denied, expired, completed
+    created_at: datetime
+    expires_at: datetime
+
+class ApprovalStore:
+    """In-memory store for approval requests."""
+
+    def __init__(self):
+        self._approvals: Dict[str, ApprovalRequest] = {}
+
+    def create_request(self, tool_id, tool_name, tool_description,
+                       arguments, user_message) -> ApprovalRequest:
+        """Create a new approval request with 5-minute timeout."""
+        request_id = f"approval_{tool_id}_{int(datetime.now().timestamp())}"
+        request = ApprovalRequest(
+            request_id=request_id,
+            tool_id=tool_id,
+            tool_name=tool_name,
+            tool_description=tool_description,
+            arguments=arguments,
+            user_message=user_message,
+            status="pending",
+            created_at=datetime.now(),
+            expires_at=datetime.now() + timedelta(minutes=5)
+        )
+        self._approvals[request_id] = request
+        return request
+
+    def approve_request(self, request_id: str) -> bool:
+        """Approve a pending request."""
+        request = self.get_request(request_id)
+        if request and request.status == "pending":
+            request.status = "approved"
+            request.approved_at = datetime.now()
+            return True
+        return False
+
+    # ... (deny, get_all_pending, cleanup methods)
+
+# Singleton instance
+approval_store = ApprovalStore()
+```
+
+#### 2. Update Base Tool (`app/tools/base.py`)
+
+**Why:** Allow tools to declare if they need approval.
+
+```python
+class BaseTool(ABC):
+    @property
+    def requires_approval(self) -> bool:
+        """Whether this tool requires human approval."""
+        return False  # Default: no approval needed
+```
+
+#### 3. Create Approval-Required Tool (`app/tools/email_tool.py`)
+
+**Why:** Example tool demonstrating HITL.
+
+```python
+class SendEmailTool(BaseTool):
+    @property
+    def name(self) -> str:
+        return "send_email"
+
+    @property
+    def description(self) -> str:
+        return "Send an email to a recipient"
+
+    @property
+    def input_schema(self) -> dict:
+        return {
+            "type": "object",
+            "properties": {
+                "to": {"type": "string"},
+                "subject": {"type": "string"},
+                "body": {"type": "string"}
+            },
+            "required": ["to", "subject", "body"]
+        }
+
+    @property
+    def requires_approval(self) -> bool:
+        return True  # ✅ Requires approval
+
+    async def execute(self, to: str, subject: str, body: str) -> dict:
+        # Mock email sending
+        return {
+            "success": True,
+            "to": to,
+            "message": "Email sent successfully (mock)"
+        }
+```
+
+#### 4. Update LLM Client (`app/llm/openrouter_client.py`)
+
+**Why:** Handle approval workflow during tool execution.
+
+Key changes in `chat_completion_with_tools()`:
+
+```python
+# After receiving tool_calls from LLM
+approval_requests = []
+tool_calls_to_execute = []
+
+for tool_call in message.tool_calls:
+    tool = next((t for t in tools if t.name == tool_call.function.name), None)
+
+    if tool and tool.requiresApproval:
+        # Create approval request
+        request = approval_store.create_request(
+            tool_id=tool_call.id,
+            tool_name=tool.name,
+            tool_description=tool.description,
+            arguments=json.loads(tool_call.function.arguments),
+            user_message=messages[-1]["content"]
+        )
+        approval_requests.append(request)
+    else:
+        # No approval needed
+        tool_calls_to_execute.append(tool_call)
+
+# If approval needed, notify and wait
+if approval_requests:
+    yield self._format_approval_request(approval_requests)
+    await self._wait_for_approvals([r.request_id for r in approval_requests])
+
+    # Check which were approved and add to execute list
+    for request in approval_requests:
+        if approval_store.get_status_for_tool_call(request.tool_id) == "approved":
+            tool_call = next(tc for tc in message.tool_calls if tc.id == request.tool_id)
+            tool_calls_to_execute.append(tool_call)
+```
+
+#### 5. Add Approval Endpoints (`app/main.py`)
+
+**Why:** Frontend needs API to get and respond to approvals.
+
+```python
+from app.approval import approval_store
+
+class ApprovalDecision(BaseModel):
+    request_id: str
+    approved: bool
+
+@app.get("/api/approvals/pending")
+async def get_pending_approvals():
+    """Get all pending approval requests."""
+    approval_store.cleanup()
+    pending = approval_store.get_all_pending()
+    return {
+        "approvals": [
+            {
+                "request_id": req.request_id,
+                "tool_name": req.tool_name,
+                "arguments": req.arguments,
+                "tool_description": req.tool_description,
+                "status": req.status,
+            }
+            for req in pending
+        ]
+    }
+
+@app.post("/api/approve")
+async def handle_approval(decision: ApprovalDecision):
+    """Handle user's approval decision."""
+    if decision.approved:
+        success = approval_store.approve_request(decision.request_id)
+    else:
+        success = approval_store.deny_request(decision.request_id)
+
+    if not success:
+        raise HTTPException(status_code=404, detail="Request not found")
+
+    return {
+        "status": "approved" if decision.approved else "denied",
+        "request_id": decision.request_id
+    }
+```
+
+### Frontend Implementation
+
+#### 1. Approvals API Client (`src/api/approvalsClient.js`)
+
+```javascript
+export class ApprovalsClient {
+  async getPendingApprovals() {
+    const response = await fetch('/api/approvals/pending');
+    return await response.json();
+  }
+
+  async sendApproval({request_id, approved}) {
+    const response = await fetch('/api/approve', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({request_id, approved})
+    });
+    return await response.json();
+  }
+
+  async approve(requestId) {
+    return this.sendApproval({request_id: requestId, approved: true});
+  }
+
+  async deny(requestId) {
+    return this.sendApproval({request_id: requestId, approved: false});
+  }
+}
+
+export const approvalsClient = new ApprovalsClient();
+```
+
+#### 2. Approval Popup Component (`src/components/ApprovalPopup.jsx`)
+
+```jsx
+import { approvalsClient } from '../api/approvalsClient';
+
+export function ApprovalPopup({ approvals, onComplete }) {
+  const [processing, setProcessing] = useState({});
+  const [results, setResults] = useState({});
+
+  const handleApproval = async (requestId, approved) => {
+    setProcessing(prev => ({...prev, [requestId]: true}));
+    try {
+      await approvalsClient.sendApproval({
+        request_id: requestId,
+        approved: approved
+      });
+      setResults(prev => ({...prev, [requestId]: approved ? 'approved' : 'denied'}));
+    } finally {
+      setProcessing(prev => ({...prev, [requestId]: false}));
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 bg-black/50 flex items-center justify-center">
+      <div className="bg-white dark:bg-gray-800 rounded-2xl p-6">
+        <h2>🔔 Approval Required</h2>
+        {approvals.map(approval => (
+          <div key={approval.request_id}>
+            <h3>{approval.tool_description}</h3>
+            <pre>{JSON.stringify(approval.arguments, null, 2)}</pre>
+            <button
+              onClick={() => handleApproval(approval.request_id, true)}
+              disabled={processing[approval.request_id]}
+            >
+              Approve
+            </button>
+            <button
+              onClick={() => handleApproval(approval.request_id, false)}
+              disabled={processing[approval.request_id]}
+            >
+              Deny
+            </button>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+```
+
+#### 3. Update Chat Hook (`src/hooks/useMCPServer.js`)
+
+```javascript
+export function useMCPServer() {
+  const [pendingApprovals, setPendingApprovals] = useState([]);
+  const [approvalsNeeded, setApprovalsNeeded] = useState(false);
+
+  const sendMessage = useCallback(async (userMessage) => {
+    // ... existing code ...
+
+    await mcpClient.sendMessage(
+      userMessage,
+      conversationHistory,
+      (chunk) => {
+        fullResponse += chunk;
+        setCurrentStreamingContent(fullResponse);
+
+        // Detect approval requests
+        if (fullResponse.includes('🔔 **Human Approval Required**')) {
+          setApprovalsNeeded(true);
+          startApprovalCheck();
+        }
+      }
+    );
+  }, []);
+
+  const checkPendingApprovals = useCallback(async () => {
+    const data = await approvalsClient.getPendingApprovals();
+    if (data.approvals?.length > 0) {
+      setPendingApprovals(data.approvals);
+    }
+  }, []);
+
+  return {
+    // ... existing returns ...
+    pendingApprovals,
+    approvalsNeeded,
+    handleApprovalComplete: () => {
+      setPendingApprovals([]);
+      setApprovalsNeeded(false);
+    }
+  };
+}
+```
+
+#### 4. Update App Component (`src/App.jsx`)
+
+```jsx
+import { ApprovalPopup } from './components/ApprovalPopup';
+
+export default function App() {
+  const {
+    // ... existing destructuring ...
+    pendingApprovals,
+    approvalsNeeded,
+    handleApprovalComplete
+  } = useMCPServer();
+
+  return (
+    <div>
+      {/* ... existing JSX ... */}
+
+      {approvalsNeeded && pendingApprovals.length > 0 && (
+        <ApprovalPopup
+          approvals={pendingApprovals}
+          onComplete={handleApprovalComplete}
+        />
+      )}
+    </div>
+  );
+}
+```
+
+### Testing HITL
+
+1. **Start both servers**
+
+2. **Send message**: "Send email to john@example.com"
+
+3. **Expected flow:**
+   - Stream shows: "🔔 Human Approval Required"
+   - Approval popup appears
+   - Click "Approve" → Email sent, response continues
+   - Click "Deny" → Tool skipped, error response
+
+### Key Design Decisions
+
+| Aspect | Decision | Reason |
+|--------|----------|--------|
+| **Storage** | In-memory | Simpler for demo, adequate for single-server |
+| **Timeout** | 5 minutes | Balance between UX and security |
+| **Polling** | 2-second interval | Real-time enough without overwhelming server |
+| **Error handling** | Send error to LLM | LLM can explain what happened to user |
+
+---
+
 ## Troubleshooting
 
 ### Common Issues

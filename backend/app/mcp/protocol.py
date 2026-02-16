@@ -45,6 +45,7 @@ class MCPTool(BaseModel):
     name: str
     description: str
     inputSchema: dict[str, Any]
+    requiresApproval: bool = Field(default=False)
 
 
 class MCPToolCall(BaseModel):

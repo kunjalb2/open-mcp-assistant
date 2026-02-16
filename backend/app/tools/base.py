@@ -32,6 +32,14 @@ class BaseTool(ABC):
         """JSON Schema for tool input parameters."""
         pass
 
+    @property
+    def requires_approval(self) -> bool:
+        """Whether this tool requires human approval before execution.
+
+        Default is False. Override this property in tools that need approval.
+        """
+        return False
+
     @abstractmethod
     async def execute(self, **kwargs: Any) -> dict[str, Any]:
         """Execute the tool.
@@ -54,4 +62,5 @@ class BaseTool(ABC):
             "name": self.name,
             "description": self.description,
             "inputSchema": self.input_schema,
+            "requiresApproval": self.requires_approval,
         }

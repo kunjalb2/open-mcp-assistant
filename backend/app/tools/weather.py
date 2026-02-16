@@ -1,4 +1,5 @@
 """Weather tool for MCP chat application."""
+
 import random
 from app.tools.base import BaseTool
 
@@ -21,11 +22,16 @@ class WeatherTool(BaseTool):
             "properties": {
                 "location": {
                     "type": "string",
-                    "description": "The city or location name, e.g. 'New York', 'London', 'Tokyo'"
+                    "description": "The city or location name, e.g. 'New York', 'London', 'Tokyo'",
                 }
             },
-            "required": ["location"]
+            "required": ["location"],
         }
+
+    @property
+    def requires_approval(self) -> bool:
+        """This tool requires human approval."""
+        return False
 
     async def execute(self, location: str, **kwargs) -> dict:
         """Get mock weather data for a location.
@@ -58,5 +64,5 @@ class WeatherTool(BaseTool):
             "temperature_unit": "Fahrenheit",
             "condition": condition,
             "humidity": random.randint(30, 90),
-            "description": f"The current weather in {location} is {condition.lower()} with a temperature of {temp}°F."
+            "description": f"The current weather in {location} is {condition.lower()} with a temperature of {temp}°F.",
         }

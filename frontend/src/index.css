@@ -38,11 +38,11 @@
   }
 
   html, body, #root {
-    @apply h-full w-full;
+    @apply h-full w-full overflow-hidden;
   }
 
   body {
-    @apply m-0 flex min-h-screen min-w-[320px] place-items-center;
+    @apply m-0;
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, sans-serif;
   }
 

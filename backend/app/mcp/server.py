@@ -16,6 +16,7 @@ from app.mcp.transport import SSETransport
 from app.tools.base import BaseTool
 from app.tools.weather import WeatherTool
 from app.tools.loan_calculator import HomeLoanCalculatorTool
+from app.tools.email_tool import SendEmailTool
 from app.llm.openrouter_client import llm_client
 
 # Configure logger
@@ -36,6 +37,7 @@ class MCPServer:
         logger.info("📦 Registering default tools...")
         self.register_tool(WeatherTool())
         self.register_tool(HomeLoanCalculatorTool())
+        self.register_tool(SendEmailTool())
         logger.info(f"   ✓ Registered {len(self._tools)} tools successfully")
 
     def register_tool(self, tool: BaseTool):
@@ -58,6 +60,7 @@ class MCPServer:
                 name=tool.name,
                 description=tool.description,
                 inputSchema=tool.input_schema,
+                requiresApproval=tool.requires_approval,
             )
             for tool in self._tools.values()
         ]

@@ -3,27 +3,39 @@ import { ChatMessage } from './ChatMessage';
 
 /**
  * Component for displaying the list of chat messages
- * Migrated to Tailwind CSS with custom scrollbars and auto-scroll functionality
+ * Fixed scrolling functionality
  */
 export function MessageList({ messages, streamingContent, isStreaming }) {
   const messagesEndRef = useRef(null);
   const containerRef = useRef(null);
 
+  // Auto-scroll to bottom on new messages
   useEffect(() => {
-    // Auto-scroll to bottom when new messages arrive
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    if (containerRef.current && messagesEndRef.current) {
+      const container = containerRef.current;
+      const isNearBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 100;
+
+      // Only auto-scroll if user is near bottom (within 100px)
+      if (isNearBottom) {
+        messagesEndRef.current.scrollIntoView({ behavior: 'smooth', block: 'end' });
+      }
+    }
   }, [messages, streamingContent]);
 
-  useEffect(() => {
-    // Auto-scroll during streaming
-    if (isStreaming && containerRef.current) {
-      containerRef.current.scrollTop = containerRef.current.scrollHeight;
-    }
-  }, [streamingContent, isStreaming]);
+  // Handle scroll events to detect when user manually scrolls
+  const handleScroll = () => {
+    // This function exists to track user scroll intent if needed
+    // Currently we just let the browser handle scrolling naturally
+  };
 
   return (
-    <div className="flex-1 overflow-y-auto p-4 custom-scrollbar" ref={containerRef}>
-      <div className="flex flex-col gap-4 max-w-3xl mx-auto w-full">
+    <div
+      ref={containerRef}
+      onScroll={handleScroll}
+      className="flex-1 overflow-y-auto overflow-x-hidden custom-scrollbar"
+      style={{ padding: '1rem', WebkitOverflowScrolling: 'touch' }}
+    >
+      <div className="flex flex-col gap-4 max-w-3xl mx-auto w-full min-h-0">
         {messages.map((message, index) => (
           <ChatMessage
             key={index}

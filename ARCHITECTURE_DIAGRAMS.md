@@ -619,3 +619,246 @@ USER MESSAGE: "What's the weather in Tokyo?"
 │                                                                  │
 └─────────────────────────────────────────────────────────────────┘
 ```
+
+## Human-in-the-Loop (HITL) Architecture
+
+### HITL System Overview
+
+```
+┌─────────────────────────────────────────────────────────────────────┐
+│                      HITL APPROVAL SYSTEM                           │
+│                                                                       │
+│  When a tool requires human approval, the system follows this flow:  │
+│                                                                       │
+│  ┌─────────────────────────────────────────────────────────────────┐ │
+│  │ 1. APPROVAL REQUEST CREATED                                     │ │
+│  │  • Tool has requires_approval = True                            │ │
+│  │  • ApprovalStore creates ApprovalRequest                        │ │
+│  │  • Status: "pending"                                            │ │
+│  │  • Expires: 5 minutes from creation                             │ │
+│  └─────────────────────────────────────────────────────────────────┘ │
+│                                │                                    │
+│                                ▼                                    │
+│  ┌─────────────────────────────────────────────────────────────────┐ │
+│  │ 2. FRONTEND NOTIFICATION                                        │ │
+│  │  • Backend streams: "🔔 Human Approval Required"              │ │
+│  │  • Frontend detects marker in SSE stream                        │ │
+│  │  • Starts polling GET /api/approvals/pending                   │ │
+│  └─────────────────────────────────────────────────────────────────┘ │
+│                                │                                    │
+│                                ▼                                    │
+│  ┌─────────────────────────────────────────────────────────────────┐ │
+│  │ 3. APPROVAL POPUP DISPLAYED                                     │ │
+│  │  • ApprovalPopup component appears                              │ │
+│  │  • Shows: tool name, arguments, description                    │ │
+│  │  • User sees Approve/Deny buttons                               │ │
+│  └─────────────────────────────────────────────────────────────────┘ │
+│                                │                                    │
+│                ┌─────────────────┴─────────────────┐                  │
+│                │ User decides                     │                  │
+│                ▼                                   ▼                  │
+│  ┌───────────────────────┐         ┌───────────────────────┐         │
+│  │ 4. USER APPROVES       │         │ 5. USER DENIES         │         │
+│  │                       │         │                       │         │
+│  │ POST /api/approve     │         │ POST /api/approve     │         │
+│  │ { request_id,        │         │ { request_id,        │         │
+│  │   approved: true }   │         │   approved: false }  │         │
+│  │                       │         │                       │         │
+│  │ Status → "approved"  │         │ Status → "denied"    │         │
+│  └───────────────────────┘         └───────────────────────┘         │
+│                │                                   │                    │
+│                ▼                                   ▼                    │
+│  ┌───────────────────────┐         ┌───────────────────────┐         │
+│  │ 6. EXECUTE TOOL       │         │ 7. SKIP TOOL          │         │
+│  │                       │         │                       │         │
+│  │ • Tool runs normally  │         │ • Tool NOT executed   │         │
+│  │ • Result returned     │         │ • Error sent to LLM   │         │
+│  │ • Status → "completed"│         │ • Status → "completed" │         │
+│  └───────────────────────┘         └───────────────────────┘         │
+│                │                                   │                    │
+│                └─────────────────┬─────────────────┘                    │
+│                                  ▼                                     │
+│  ┌─────────────────────────────────────────────────────────────────┐ │
+│  │ 8. RESUME CHAT FLOW                                             │ │
+│  │  • LLM receives tool result (or error)                         │ │
+│  │  • Final response streamed to frontend                         │ │
+│  │  • Approval request marked as completed                         │ │
+│  └─────────────────────────────────────────────────────────────────┘ │
+└─────────────────────────────────────────────────────────────────────┘
+```
+
+### HITL Component Integration
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│                         HITL COMPONENTS                                │
+├─────────────────────────────────────────────────────────────────────────┤
+│                                                                          │
+│  BACKEND LAYER                                                          │
+│  ┌─────────────────────────────────────────────────────────────────┐   │
+│  │  app/approval.py (NEW)                                          │   │
+│  │  ┌─────────────────────────────────────────────────────────┐   │   │
+│  │  │ ApprovalRequest (Pydantic Model)                         │   │   │
+│  │  │  • request_id: str                                       │   │   │
+│  │  │  • tool_name: str                                        │   │   │
+│  │  │  • tool_id: str                                          │   │   │
+│  │  │  • arguments: dict                                       │   │   │
+│  │  │  • tool_description: str                                 │   │   │
+│  │  │  • status: str (pending|approved|denied|expired|completed)│  │   │
+│  │  │  • created_at: datetime                                   │   │   │
+│  │  │  • expires_at: datetime                                   │   │   │
+│  │  └─────────────────────────────────────────────────────────┘   │   │
+│  │  ┌─────────────────────────────────────────────────────────┐   │   │
+│  │  │ ApprovalStore (Singleton)                                │   │   │
+│  │  │  • _approvals: Dict[str, ApprovalRequest]                │   │   │
+│  │  │  • create_request() → ApprovalRequest                    │   │   │
+│  │  │  • get_request(request_id) → ApprovalRequest?            │   │   │
+│  │  │  • approve_request(request_id) → bool                    │   │   │
+│  │  │  • deny_request(request_id) → bool                       │   │   │
+│  │  │  • get_all_pending() → List[ApprovalRequest]             │   │   │
+│  │  │  • cleanup() → int                                       │   │   │
+│  │  └─────────────────────────────────────────────────────────┘   │   │
+│  └─────────────────────────────────────────────────────────────────┘   │
+│                              │                                          │
+│                              ▼                                          │
+│  ┌─────────────────────────────────────────────────────────────────┐   │
+│  │  Updated: app/tools/base.py                                   │   │
+│  │  ┌─────────────────────────────────────────────────────────┐   │   │
+│  │  │ class BaseTool(ABC):                                     │   │   │
+│  │  │  • name (property)                                       │   │   │
+│  │  │  • description (property)                                │   │   │
+│  │  │  • input_schema (property)                               │   │   │
+│  │  │  • requires_approval (property) → bool = False  ← NEW   │   │   │
+│  │  │  • execute(**kwargs) (async method)                     │   │   │
+│  │  └─────────────────────────────────────────────────────────┘   │   │
+│  └─────────────────────────────────────────────────────────────────┘   │
+│                              │                                          │
+│                              ▼                                          │
+│  ┌─────────────────────────────────────────────────────────────────┐   │
+│  │  Updated: app/llm/openrouter_client.py                        │   │   │
+│  │  ┌─────────────────────────────────────────────────────────┐   │   │
+│  │  │ async def chat_completion_with_tools(...):               │   │   │
+│  │  │  • Check tool.requiresApproval                           │   │   │
+│  │  │  • Create approval requests if needed                    │   │   │
+│  │  │  • Stream approval notification to frontend               │   │   │
+│  │  │  • Poll for approval status (2s interval, 5min timeout)   │   │   │
+│  │  │  • Execute only approved tools                           │   │   │
+│  │  │  • Handle denied/expired tools gracefully                │   │   │
+│  │  └─────────────────────────────────────────────────────────┘   │   │
+│  └─────────────────────────────────────────────────────────────────┘   │
+│                              │                                          │
+│                              ▼                                          │
+│  ┌─────────────────────────────────────────────────────────────────┐   │
+│  │  Updated: app/main.py                                         │   │
+│  │  ┌─────────────────────────────────────────────────────────┐   │   │
+│  │  │ NEW ENDPOINTS:                                          │   │   │
+│  │  │  • GET /api/approvals/pending                            │   │   │
+│  │  │  • POST /api/approve                                     │   │   │
+│  │  └─────────────────────────────────────────────────────────┘   │   │
+│  └─────────────────────────────────────────────────────────────────┘   │
+│                                                                          │
+│  FRONTEND LAYER                                                          │
+│  ┌─────────────────────────────────────────────────────────────────┐   │
+│  │  src/api/approvalsClient.js (NEW)                             │   │   │
+│  │  ┌─────────────────────────────────────────────────────────┐   │   │
+│  │  │ class ApprovalsClient:                                  │   │   │
+│  │  │  • getPendingApprovals() → Promise<approvals>            │   │   │
+│  │  │  • sendApproval({request_id, approved}) → Promise<result>│   │   │
+│  │  │  • approve(requestId) → Promise<result>                  │   │   │
+│  │  │  • deny(requestId) → Promise<result>                     │   │   │
+│  │  └─────────────────────────────────────────────────────────┘   │   │
+│  └─────────────────────────────────────────────────────────────────┘   │
+│                              │                                          │
+│                              ▼                                          │
+│  ┌─────────────────────────────────────────────────────────────────┐   │
+│  │  src/components/ApprovalPopup.jsx (NEW)                       │   │   │
+│  │  ┌─────────────────────────────────────────────────────────┐   │   │
+│  │  │ export function ApprovalPopup({approvals, onComplete})   │   │   │
+│  │  │  • Displays modal with approval requests                  │   │   │
+│  │  │  • Shows tool name, arguments (formatted JSON)            │   │   │
+│  │  │  • Approve/Deny buttons for each request                 │   │   │
+│  │  │  • Status indicators (approved/denied/error)              │   │   │
+│  │  │  • Auto-closes after all requests processed              │   │   │
+│  │  └─────────────────────────────────────────────────────────┘   │   │
+│  └─────────────────────────────────────────────────────────────────┘   │
+│                              │                                          │
+│                              ▼                                          │
+│  ┌─────────────────────────────────────────────────────────────────┐   │
+│  │  Updated: src/hooks/useMCPServer.js                           │   │   │
+│  │  ┌─────────────────────────────────────────────────────────┐   │   │
+│  │  │ • pendingApprovals: Array<approval>                      │   │   │
+│  │  │ • approvalsNeeded: boolean                                │   │   │
+│  │  │ • handleApprovalComplete()                                │   │   │
+│  │  │ • startApprovalCheck() (polling every 2s)                 │   │   │
+│  │  │ • stopApprovalCheck()                                     │   │   │
+│  │  │ • checkPendingApprovals()                                 │   │   │
+│  │  └─────────────────────────────────────────────────────────┘   │   │
+│  └─────────────────────────────────────────────────────────────────┘   │
+│                              │                                          │
+│                              ▼                                          │
+│  ┌─────────────────────────────────────────────────────────────────┐   │
+│  │  Updated: src/App.jsx                                         │   │   │
+│  │  ┌─────────────────────────────────────────────────────────┐   │   │
+│  │  │ • Import ApprovalPopup                                    │   │   │
+│  │  │ • Destructure pendingApprovals, approvalsNeeded            │   │   │
+│  │  │ • Render <ApprovalPopup> when approvalsNeeded              │   │   │
+│  │  └─────────────────────────────────────────────────────────┘   │   │
+│  └─────────────────────────────────────────────────────────────────┘   │
+│                                                                          │
+└─────────────────────────────────────────────────────────────────────────┘
+```
+
+### HITL State Transitions
+
+```
+                    ┌─────────────────────┐
+                    │   APPROVAL STORE    │
+                    │   (In-Memory)       │
+                    └─────────────────────┘
+                                │
+                                ▼
+                    ┌─────────────────────┐
+                    │   create_request()  │
+                    │   Status: pending   │◄──────┐
+                    └─────────────────────┘       │
+                                │                 │
+                ┌───────────────┼───────────────┐│
+                │               │               ││
+                ▼               ▼               ││
+    ┌───────────────┐   ┌───────────────┐       ││
+    │ User Approve │   │   User Deny   │       ││
+    │   /api/approve│   │   /api/approve│       ││
+    │ approved:true │   │ approved:false│       ││
+    └───────────────┘   └───────────────┘       ││
+                │               │               ││
+                ▼               ▼               ││
+    ┌───────────────┐   ┌───────────────┐       ││
+    │ Status:       │   │ Status:       │       ││
+    │ approved      │   │ denied        │       ││
+    │ approved_at   │   │ denied_at     │       ││
+    └───────────────┘   └───────────────┘       ││
+                │               │               ││
+                └───────────────┼───────────────┘│
+                                ▼               │
+                    ┌─────────────────────┐       │
+                    │ execute_tool()       │       │
+                    │ (if approved)        │       │
+                    └─────────────────────┘       │
+                                │               │
+                                ▼               │
+                    ┌─────────────────────┐       │
+                    │ Status: completed    │       │
+                    │ complete_request()   │───────┘
+                    └─────────────────────┘
+
+                    ┌─────────────────────┐
+                    │   TIMEOUT EXPIRY    │
+                    │   (5 minutes)       │
+                    └─────────────────────┘
+                                │
+                                ▼
+                    ┌─────────────────────┐
+                    │ Status: expired      │
+                    │ (Auto-cleanup)       │
+                    └─────────────────────┘
+```
