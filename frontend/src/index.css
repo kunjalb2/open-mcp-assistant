@@ -1,0 +1,104 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    /* Color scheme for light mode */
+    color-scheme: light;
+
+    /* CSS Variables for theme colors */
+    --color-bg: #fafafa;
+    --color-bg-alt: #f4f4f5;
+    --color-border: rgba(0, 0, 0, 0.1);
+    --color-text: #1a1a2e;
+    --color-text-muted: rgba(0, 0, 0, 0.6);
+    --color-purple-600: #667eea;
+    --color-purple-700: #764ba2;
+
+    /* Selection color */
+    --color-selection: rgba(102, 126, 234, 0.3);
+  }
+
+  .dark {
+    /* Color scheme for dark mode */
+    color-scheme: dark;
+
+    /* CSS Variables for theme colors */
+    --color-bg: #1a1a2e;
+    --color-bg-alt: #16213e;
+    --color-border: rgba(255, 255, 255, 0.1);
+    --color-text: #eee;
+    --color-text-muted: rgba(255, 255, 255, 0.6);
+    --color-purple-600: #667eea;
+    --color-purple-700: #764ba2;
+
+    /* Selection color */
+    --color-selection: rgba(102, 126, 234, 0.3);
+  }
+
+  html, body, #root {
+    @apply h-full w-full;
+  }
+
+  body {
+    @apply m-0 flex min-h-screen min-w-[320px] place-items-center;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, sans-serif;
+  }
+
+  button {
+    font-family: inherit;
+    font-size: 100%;
+    line-height: 1.15;
+    margin: 0;
+  }
+
+  textarea {
+    font-family: inherit;
+  }
+
+  ::selection {
+    background: var(--color-selection);
+    color: inherit;
+  }
+}
+
+@layer components {
+  /* Glassmorphism utility */
+  .glass {
+    @apply bg-white/10 dark:bg-white/5 backdrop-blur-md border border-white/10;
+  }
+
+  /* Custom scrollbar utility */
+  .custom-scrollbar::-webkit-scrollbar {
+    @apply w-1.5;
+  }
+
+  .custom-scrollbar::-webkit-scrollbar-track {
+    @apply bg-transparent rounded;
+  }
+
+  .custom-scrollbar::-webkit-scrollbar-thumb {
+    @apply bg-white/20 rounded hover:bg-white/30;
+  }
+
+  .dark .custom-scrollbar::-webkit-scrollbar-thumb {
+    @apply bg-white/20 hover:bg-white/30;
+  }
+
+  /* Gradient text utility */
+  .gradient-text {
+    @apply bg-gradient-to-br from-purple-600 to-purple-700 bg-clip-text text-transparent;
+  }
+}
+
+@layer utilities {
+  /* Text shadow for better readability */
+  .text-shadow {
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.1);
+  }
+
+  .dark .text-shadow {
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+  }
+}

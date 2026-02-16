@@ -1,0 +1,19 @@
+{
+  "id": "mcp-chat-env-prod",
+  "name": "MCP Chat - Production",
+  "values": [
+    {
+      "key": "baseUrl",
+      "value": "https://api.example.com",
+      "type": "default",
+      "enabled": true
+    },
+    {
+      "key": "environment",
+      "value": "production",
+      "type": "default",
+      "enabled": true
+    }
+  ],
+  "_postman_variable_scope": "environment"
+}

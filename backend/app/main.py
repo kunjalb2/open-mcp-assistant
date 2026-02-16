@@ -1,0 +1,205 @@
+"""FastAPI application for MCP chat application."""
+
+import logging
+from contextlib import asynccontextmanager
+from fastapi import FastAPI, Request, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
+
+from app.config import config
+from app.mcp.server import mcp_server
+from app.mcp.transport import SSETransport
+from app.mcp.protocol import (
+    JSONRPCResponse,
+    JSONRPCError,
+    MCPErrorCode,
+)
+
+# Configure logging
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    datefmt='%Y-%m-%d %H:%M:%S'
+)
+logger = logging.getLogger(__name__)
+
+
+class ChatMessage(BaseModel):
+    """Chat message from frontend."""
+
+    message: str
+    conversation_history: list[dict] | None = None
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Application lifespan events."""
+    # Validate configuration on startup
+    is_valid, error = config.validate()
+    if not is_valid:
+        logger.error(f"❌ Invalid configuration: {error}")
+        raise ValueError(f"Invalid configuration: {error}")
+
+    logger.info("=" * 60)
+    logger.info("🚀 MCP Chat Server Starting")
+    logger.info("=" * 60)
+    logger.info(f"📍 Server: {config.HOST}:{config.PORT}")
+    logger.info(f"🌐 Frontend URL: {config.FRONTEND_URL}")
+    logger.info(f"🤖 Model: {config.DEFAULT_MODEL}")
+    logger.info(f"🔧 Available tools: {len(mcp_server.get_tools())}")
+    for tool in mcp_server.get_tools():
+        logger.info(f"   - {tool.name}: {tool.description}")
+    logger.info("=" * 60)
+
+    yield
+
+    logger.info("🛑 MCP Chat Server shutting down")
+
+
+# Create FastAPI app
+app = FastAPI(
+    title="MCP Chat Application",
+    description="Chat application with MCP tool support via OpenRouter",
+    version="1.0.0",
+    lifespan=lifespan,
+)
+
+# Configure CORS
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        config.FRONTEND_URL,
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.get("/")
+async def root():
+    """Health check endpoint."""
+    logger.debug("Health check requested")
+    return {
+        "status": "ok",
+        "service": "MCP Chat Application",
+        "version": "1.0.0"
+    }
+
+
+@app.get("/health")
+async def health():
+    """Health check endpoint."""
+    logger.debug("Health status requested")
+    return {"status": "healthy"}
+
+
+@app.post("/api/mcp")
+async def mcp_endpoint(request: Request):
+    """Handle MCP JSON-RPC requests.
+
+    This endpoint accepts JSON-RPC 2.0 requests for:
+    - tools/list: List available tools
+    - tools/call: Execute a tool
+    - ping: Health check
+    """
+    logger.info("📨 Received MCP JSON-RPC request")
+
+    try:
+        jsonrpc_request = await SSETransport.parse_request(request)
+        logger.info(f"   Method: {jsonrpc_request.method}")
+        logger.debug(f"   Request ID: {jsonrpc_request.id}")
+        if jsonrpc_request.params:
+            logger.debug(f"   Params: {jsonrpc_request.params}")
+
+        response = await mcp_server.handle_request(jsonrpc_request)
+
+        if response.error:
+            logger.warning(f"⚠️  MCP Error: {response.error.code} - {response.error.message}")
+        else:
+            logger.info(f"✅ MCP Response sent successfully")
+
+        return response.model_dump()
+
+    except ValueError as e:
+        logger.error(f"❌ Parse error: {str(e)}")
+        return JSONRPCResponse(
+            id=None,
+            error=JSONRPCError(code=MCPErrorCode.PARSE_ERROR, message=str(e))
+        ).model_dump()
+    except Exception as e:
+        logger.error(f"❌ Internal error: {str(e)}", exc_info=True)
+        return JSONRPCResponse(
+            id=None,
+            error=JSONRPCError(code=MCPErrorCode.INTERNAL_ERROR, message=str(e)),
+        ).model_dump()
+
+
+@app.post("/api/chat")
+async def chat_endpoint(chat: ChatMessage):
+    """Send a chat message and get a streaming response.
+
+    This endpoint:
+    1. Accepts a user message
+    2. Processes it with the LLM
+    3. Automatically executes tools if needed
+    4. Streams the response via SSE
+    """
+    message_preview = chat.message[:50] + "..." if len(chat.message) > 50 else chat.message
+    logger.info("=" * 60)
+    logger.info("💬 New Chat Request")
+    logger.info(f"   Message: \"{message_preview}\"")
+    logger.info(f"   History length: {len(chat.conversation_history) if chat.conversation_history else 0} messages")
+    logger.info("=" * 60)
+
+    async def generate():
+        chunk_count = 0
+        try:
+            logger.info("📡 Starting response stream generation")
+            async for chunk in mcp_server.process_chat_message(
+                message=chat.message,
+                conversation_history=chat.conversation_history,
+            ):
+                chunk_count += 1
+                if chunk_count % 10 == 0:
+                    logger.debug(f"   📦 Sent {chunk_count} chunks")
+                yield chunk
+
+            logger.info(f"✅ Stream complete. Total chunks sent: {chunk_count}")
+
+        except Exception as e:
+            logger.error(f"❌ Error during stream generation: {str(e)}", exc_info=True)
+            yield f"\n\n[Error: {str(e)}]"
+
+    return StreamingResponse(
+        generate(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.get("/api/tools")
+async def list_tools():
+    """List available MCP tools."""
+    logger.debug("🔧 Tools list requested")
+    tools = mcp_server.get_tools()
+    logger.info(f"   Returning {len(tools)} available tools")
+    return {"tools": [tool.model_dump() for tool in tools]}
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(
+        "app.main:app",
+        host=config.HOST,
+        port=config.PORT,
+        reload=config.RELOAD,
+    )
