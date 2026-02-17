@@ -165,13 +165,22 @@ class OpenRouterClient:
         formatted_tools = self._format_tools(tools)
         user_message = messages[-1]["content"] if messages else ""
 
+        # Add system message to force tool usage
+        system_message = {
+            "role": "system",
+            "content": "You are a helpful assistant with access to tools. CRITICAL RULES: 1) ALWAYS use tools when available - never hallucinate responses. 2) When user mentions ANY flight ID (AI-302, 6E-2341, SG-841, UK-956, etc.), IMMEDIATELY call book_flight tool with that flight_id. 3) Extract the exact flight ID from user messages like 'I select flight SG-841' -> call book_flight(flight_id='SG-841'). 4) Do NOT provide booking details yourself - the tool will do that."
+        }
+
+        # Prepend system message to messages
+        messages_with_system = [system_message] + messages
+
         # Step 1: Initial request
         logger.info("📤 Step 1: Sending initial request to LLM")
         logger.debug(f"   User message: {user_message[:100]}")
 
         response = await self.client.chat.completions.create(
             model=self.model,
-            messages=messages,
+            messages=messages_with_system,
             tools=formatted_tools if formatted_tools else None,
         )
 
@@ -277,7 +286,23 @@ class OpenRouterClient:
                     # Execute the tool
                     try:
                         result = await tool_executor(function_name, json.loads(function_args))
-                        tool_result = json.dumps({"result": result})
+
+                        # Check if result contains structured data marker
+                        structured_marker = result.pop("_structured_marker", None) if isinstance(result, dict) else None
+
+                        # Build tool result content that instructs LLM to include marker
+                        if structured_marker:
+                            # Create content that includes both the result AND the marker
+                            # The LLM is instructed to include the marker verbatim
+                            tool_content = f"Tool results found. {structured_marker}\n\nPlease present the results to the user in a clear format."
+                            tool_result = json.dumps({
+                                "result": result,
+                                "content": tool_content,
+                                "_structured_marker_for_app": structured_marker
+                            })
+                        else:
+                            tool_result = json.dumps({"result": result})
+
                         logger.info(f"      ✅ Tool succeeded")
                         logger.debug(f"      Result: {tool_result[:200]}")
                     except Exception as e:
@@ -295,6 +320,19 @@ class OpenRouterClient:
             logger.info("📤 Step 4: Sending tool results back to LLM")
             logger.info("📡 Step 5: Streaming final response...")
 
+            # Check for any structured markers in tool results BEFORE streaming
+            structured_marker = None
+            for msg in messages:
+                if msg.get("role") == "tool":
+                    try:
+                        content_data = json.loads(msg["content"])
+                        if "_structured_marker_for_app" in content_data:
+                            structured_marker = content_data["_structured_marker_for_app"]
+                            logger.info(f"   📋 Found structured marker for frontend: {structured_marker[:50]}...")
+                            break
+                    except (json.JSONDecodeError, KeyError):
+                        pass
+
             stream = await self.client.chat.completions.create(
                 model=self.model,
                 messages=messages,
@@ -311,6 +349,11 @@ class OpenRouterClient:
                     if chunk_count % 10 == 0:
                         logger.debug(f"   📦 Streamed {chunk_count} chunks ({total_chars} chars)")
                     yield content
+
+            # Append structured marker at the end if present (frontend will detect it)
+            if structured_marker:
+                logger.info(f"   📨 Appending structured marker to stream")
+                yield structured_marker
 
             logger.info(f"✅ Step 6: Stream complete")
             logger.info(f"   Total chunks: {chunk_count}")

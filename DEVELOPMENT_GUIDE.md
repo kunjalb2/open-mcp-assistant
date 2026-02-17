@@ -73,7 +73,9 @@ Before starting, ensure you have:
 │  │              │    │              │    │                  │  │
 │  │ • Weather    │    │ • OpenRouter │    │ • JSON-RPC 2.0   │  │
 │  │ • Loan Calc  │    │ • OpenAI SDK │    │ • Tool Schema    │  │
-│  │ • + More     │    │ • Streaming  │    │ • Error Codes    │  │
+│  │ • Jokes      │    │ • Streaming  │    │ • Error Codes    │  │
+│  │ • Flights    │    │ • Function   │    │                  │  │
+│  │ • + More     │    │   Calling    │    │                  │  │
 │  └──────────────┘    └──────────────┘    └──────────────────┘  │
 └─────────────────────────────────────────────────────────────────┘
                                 │
@@ -409,6 +411,45 @@ class WeatherTool(BaseTool):
         }
 ```
 
+### Layer 4b: All Available Tools
+
+The application includes several tools demonstrating different capabilities:
+
+#### 1. WeatherTool (`app/tools/weather.py`)
+- **Purpose**: Get mock weather data for any location
+- **Input**: `location` (city name)
+- **Output**: Temperature, condition, humidity
+- **Type**: Mock data generator
+
+#### 2. HomeLoanCalculatorTool (`app/tools/loan_calculator.py`)
+- **Purpose**: Calculate monthly home loan EMI
+- **Input**: `loan_amount`, `years`, `interest_rate`
+- **Output**: Monthly payment with formatted currency
+- **Type**: Financial calculation tool
+
+#### 3. JokeTool (`app/tools/joke_tool.py`)
+- **Purpose**: Fetch jokes from a real API
+- **Input**: `category` (optional: Programming, Miscellaneous, Dark, Pun, Spooky, Christmas)
+- **Output**: Joke with setup and punchline
+- **Type**: Real API integration (official-joke-api.appspot.com)
+
+#### 4. FlightSearchTool (`app/tools/flight_search_tool.py`)
+- **Purpose**: Search flights between 15 Indian cities
+- **Input**: `from_city`, `to_city`, `date`, `passengers` (optional)
+- **Output**: 3-4 flight options with airlines, times, prices
+- **Features**:
+  - Supports relative dates: "tomorrow", "this Sunday", "next Monday"
+  - Mock data from `app/data/flight_data.py`
+  - Realistic pricing and durations
+- **Type**: Data lookup tool
+
+#### 5. FlightBookingTool (`app/tools/flight_booking_tool.py`)
+- **Purpose**: Book a specific flight
+- **Input**: `flight_id` (required), optional `from_city`, `to_city`, `date`
+- **Output**: PNR, booking confirmation
+- **Requires Approval**: YES (demonstrates HITL pattern)
+- **Type**: Transactional tool with approval
+
 ### Layer 5: LLM Client (app/llm/openrouter_client.py)
 
 **Why:** This handles communication with OpenRouter and manages tool execution.
@@ -667,8 +708,11 @@ npm run dev
 
 3. **Test in Browser**:
    - Open http://localhost:5173
-   - Try: "What's the weather in Tokyo?"
-   - Try: "Calculate 25 * 4"
+   - Try: "What's the weather in Tokyo?" (Weather tool)
+   - Try: "Tell me a programming joke" (Joke tool - real API)
+   - Try: "Search flights from Mumbai to Delhi tomorrow" (Flight search)
+   - Try: "Book the first flight" (HITL approval demo)
+   - Try: "Calculate home loan EMI for 50 lakhs at 8.5% for 20 years"
 
 ### Understanding Logs
 

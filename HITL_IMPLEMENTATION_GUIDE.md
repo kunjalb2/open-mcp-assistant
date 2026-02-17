@@ -24,6 +24,7 @@ This guide provides a comprehensive walkthrough of implementing Human-in-the-Loo
 Human-in-the-Loop (HITL) is a safety pattern where AI systems pause execution to request human approval before performing certain actions. This is critical for:
 
 - **Sending emails/SMS** - Prevent accidental messages
+- **Flight bookings** - Prevent unintended purchases
 - **Database operations** - Prevent unintended data deletion
 - **API calls** - Control costs from external services
 - **File operations** - Review before modifying/deleting files
@@ -440,6 +441,8 @@ class SendEmailTool(BaseTool):
             "message": "Email sent successfully (mock)",
         }
 ```
+
+**Note:** The codebase already includes `FlightBookingTool` (`app/tools/flight_booking_tool.py`) which is another example of a tool that requires approval. It demonstrates the HITL pattern for a flight booking scenario.
 
 ### Phase 2: LLM Client Integration
 
@@ -943,6 +946,7 @@ Navigate to `http://localhost:5173`
 
 #### Test 1: Approval Flow
 
+**Option A - Email Tool:**
 1. Send message: "Send email to john@example.com with subject 'Test' and body 'Hello'"
 2. Expected: Approval popup appears
 3. Verify popup shows:
@@ -953,9 +957,23 @@ Navigate to `http://localhost:5173`
 4. Click "Approve"
 5. Verify: Email sent (mock), response continues
 
+**Option B - Flight Booking Tool (Pre-built):**
+1. Send message: "Search flights from Mumbai to Delhi tomorrow"
+2. Wait for flight results
+3. Send message: "Book the first flight AI-302"
+4. Expected: Approval popup appears with flight details
+5. Verify popup shows:
+   - Flight ID, airline, route
+   - Departure/arrival times
+   - Approve/Deny buttons
+6. Click "Approve"
+7. Verify: Booking confirmed with PNR
+
 #### Test 2: Denial Flow
 
 1. Send message: "Send email to jane@example.com"
+   OR
+1. Send message: "Book flight 6E-2341" (after searching flights)
 2. Click "Deny"
 3. Verify: Tool not executed, error response
 

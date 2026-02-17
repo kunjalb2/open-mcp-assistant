@@ -3,6 +3,8 @@ import { MessageList } from './components/MessageList';
 import { ChatInput } from './components/ChatInput';
 import { ThemeToggle } from './components/ThemeToggle';
 import { ApprovalPopup } from './components/ApprovalPopup';
+import { FlightOptionsModal } from './components/FlightOptionsModal';
+import { BookingConfirmationModal } from './components/BookingConfirmationModal';
 
 /**
  * Main App component for MCP Chat Application
@@ -20,6 +22,11 @@ export default function App() {
     pendingApprovals,
     approvalsNeeded,
     handleApprovalComplete,
+    flightOptions,
+    handleFlightSelect,
+    closeFlightOptions,
+    bookingConfirmation,
+    closeBookingConfirmation,
   } = useMCPServer();
 
   return (
@@ -86,6 +93,23 @@ export default function App() {
         <ApprovalPopup
           approvals={pendingApprovals}
           onComplete={handleApprovalComplete}
+        />
+      )}
+
+      {/* Flight options modal */}
+      {flightOptions && (
+        <FlightOptionsModal
+          flightData={flightOptions}
+          onSelect={handleFlightSelect}
+          onClose={closeFlightOptions}
+        />
+      )}
+
+      {/* Booking confirmation modal */}
+      {bookingConfirmation && (
+        <BookingConfirmationModal
+          bookingData={bookingConfirmation}
+          onClose={closeBookingConfirmation}
         />
       )}
     </div>

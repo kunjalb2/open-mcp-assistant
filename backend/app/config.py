@@ -13,7 +13,7 @@ class Config:
     # OpenRouter settings
     OPENROUTER_API_KEY: str = os.getenv("OPENROUTER_API_KEY", "")
     OPENROUTER_BASE_URL: str = "https://openrouter.ai/api/v1"
-    DEFAULT_MODEL: str = "z-ai/glm-4.7-flash"
+    DEFAULT_MODEL: str = "openai/gpt-4o-mini"
 
     # Frontend settings
     FRONTEND_URL: str = os.getenv("FRONTEND_URL", "http://localhost:5173")

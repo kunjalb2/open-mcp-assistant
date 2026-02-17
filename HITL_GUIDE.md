@@ -64,11 +64,12 @@ Tool: Sends email ✅ (With human control!)
 ### Common HITL Use Cases
 
 1. **Email/SMS**: Send messages to real people
-2. **Database operations**: DELETE, DROP, TRUNCATE
-3. **File operations**: Delete, modify sensitive files
-4. **API calls**: External services that cost money
-5. **System changes**: Restart services, modify configuration
-6. **Data modifications**: Update production database
+2. **Flight bookings**: Make travel purchases
+3. **Database operations**: DELETE, DROP, TRUNCATE
+4. **File operations**: Delete, modify sensitive files
+5. **API calls**: External services that cost money
+6. **System changes**: Restart services, modify configuration
+7. **Data modifications**: Update production database
 
 ---
 
@@ -76,6 +77,7 @@ Tool: Sends email ✅ (With human control!)
 
 ### High Risk (Always Require Approval)
 - Send email/SMS to real recipients
+- Book flights/travel (financial transactions)
 - Delete data from database
 - Modify production configuration
 - Execute shell commands
@@ -429,7 +431,7 @@ User: [Click "Approve"] → Email sent
 | Risk Level | Examples | Should Require Approval? |
 |------------|----------|----------------------|
 | **Critical** | Send email, delete data, execute commands | ✅ Yes |
-| **High** | Modify database, call paid APIs | ✅ Yes |
+| **High** | Modify database, call paid APIs, book flights | ✅ Yes |
 | **Medium** | Read sensitive data, generate reports | ⚠️ Optional |
 | **Low** | Get weather, calculate, mock data | ❌ No |
 
@@ -444,6 +446,13 @@ User: "Delete all users"
     │
     ▼
 Backend: Executes delete_users() automatically ❌
+
+OR
+
+User: "Book flight AI-302"
+    │
+    ▼
+Backend: Charges credit card automatically ❌
 ```
 
 ### Proposed Flow (With HITL)

@@ -5,9 +5,15 @@ A full-stack chat application demonstrating Model Context Protocol (MCP) concept
 ## Features
 
 - **MCP Implementation**: JSON-RPC 2.0 over HTTP with SSE streaming
-- **Tool Support**: Demonstrates MCP tool invocation with a Weather tool
+- **Tool Support**: Multiple tools demonstrating MCP capabilities
+  - **Weather Tool**: Get current weather for any location (mock data)
+  - **Home Loan Calculator**: Calculate monthly EMI payments
+  - **Joke Tool**: Fetch jokes from a real API with category filtering
+  - **Flight Search**: Search flights between 15 Indian cities with realistic data
+  - **Flight Booking**: Book flights with human-in-the-loop approval (HITL)
 - **Streaming Responses**: Real-time token streaming from the LLM
-- **Modern UI**: Clean, responsive chat interface
+- **Modern UI**: Clean, responsive chat interface with dark/light mode
+- **Human-in-the-Loop**: Approval system for sensitive operations
 - **OpenRouter Integration**: Uses OpenRouter API with configurable models
 
 ## Architecture
@@ -120,7 +126,10 @@ RELOAD=true
 ### Try These Commands
 
 - "What's the weather in Tokyo?" - Tests tool invocation
-- "Tell me a short story" - Tests streaming response
+- "Tell me a programming joke" - Tests real API integration (Joke Tool)
+- "Search flights from Mumbai to Delhi tomorrow" - Tests flight search tool
+- "Book the first flight" - Tests HITL approval flow
+- "Calculate home loan EMI for 50 lakhs at 8.5% for 20 years" - Tests calculator tool
 - "Compare the weather in Paris and London" - Tests multiple tool calls
 
 ## API Endpoints
@@ -148,7 +157,32 @@ List available MCP tools.
     {
       "name": "get_weather",
       "description": "Get the current weather...",
-      "inputSchema": {...}
+      "inputSchema": {...},
+      "requiresApproval": false
+    },
+    {
+      "name": "calculate_home_loan",
+      "description": "Calculate monthly home loan payment...",
+      "inputSchema": {...},
+      "requiresApproval": false
+    },
+    {
+      "name": "get_joke",
+      "description": "Fetch a random joke...",
+      "inputSchema": {...},
+      "requiresApproval": false
+    },
+    {
+      "name": "search_flights",
+      "description": "Search for available flights...",
+      "inputSchema": {...},
+      "requiresApproval": false
+    },
+    {
+      "name": "book_selected_flight",
+      "description": "Book a specific flight...",
+      "inputSchema": {...},
+      "requiresApproval": true
     }
   ]
 }
@@ -161,6 +195,14 @@ Direct MCP JSON-RPC endpoint.
 - `tools/list` - List available tools
 - `tools/call` - Execute a tool
 - `ping` - Health check
+
+**Available Tools:**
+- `get_weather` - Get current weather for a location (mock data)
+- `calculate_home_loan` - Calculate monthly home loan EMI
+- `get_joke` - Fetch jokes by category (Programming, Dark, Pun, etc.)
+- `search_flights` - Search flights between cities
+- `book_selected_flight` - Book a flight (requires approval)
+- `send_email` - Send email (requires approval, mock)
 
 ## Development
 

@@ -43,11 +43,12 @@ Copy `backend/.env.example` to `backend/.env` and set `OPENROUTER_API_KEY` (requ
 
 ## Architecture Overview
 
-This is an MCP (Model Context Protocol) demonstration app using **Streamable HTTP transport** (SSE), **not STDIO**. The architecture consists of three layers:
+This is an MCP (Model Context Protocol) demonstration app using **Streamable HTTP transport** (SSE), **not STDIO**. The architecture consists of four layers:
 
 1. **MCP Layer** (`app/mcp/`): JSON-RPC 2.0 protocol implementation
 2. **Tool Layer** (`app/tools/`): Executable tools with JSON Schema validation
-3. **LLM Layer** (`app/llm/`): OpenRouter integration via OpenAI SDK
+3. **Data Layer** (`app/data/`): Mock data generators (cities, flights, etc.)
+4. **LLM Layer** (`app/llm/`): OpenRouter integration via OpenAI SDK
 
 ### Request Flow
 
@@ -160,6 +161,41 @@ To add a tool:
 - Required parameters: `loan_amount`, `years`, `interest_rate`
 - Formatted output with currency values and descriptions
 
+### Joke Tool
+
+`app/tools/joke_tool.py` demonstrates:
+- Real API call to official-joke-api.appspot.com
+- Category filtering (Programming, Miscellaneous, Dark, Pun, Spooky, Christmas)
+- No external API key required
+
+### Flight Booking System (NEW)
+
+The flight booking system is a multi-step tool flow demonstrating:
+- **Search Tool** (`app/tools/flight_search_tool.py`): Search flights between cities on a specific date
+  - Supports relative dates: "tomorrow", "this Sunday", "next Monday"
+  - Date normalization via `_normalize_date()` method
+  - Returns 3-4 flight options with airlines, times, prices
+  - Mock data from `app/data/flight_data.py`
+
+- **Booking Tool** (`app/tools/flight_booking_tool.py`): Books a selected flight
+  - Requires approval (HITL flow)
+  - Only `flight_id` required (other params use defaults)
+  - Generates PNR and booking confirmation
+
+- **Flight Data Module** (`app/data/flight_data.py`):
+  - 15 Indian cities with airport codes and zones
+  - 4 airlines with pricing multipliers and colors
+  - Route durations and base prices
+  - `generate_flights()` creates realistic flight options
+
+**Available Tools:**
+- `get_weather`: Current weather for a location (mock)
+- `calculate_home_loan`: Loan EMI calculator
+- `send_email`: Send email (requires approval, mock)
+- `get_joke`: Fetch jokes by category (real API)
+- `search_flights`: Search flights between cities
+- `book_selected_flight`: Book a flight by flight_id (requires approval)
+
 ### Send Email Tool (Approval Required)
 
 `app/tools/email_tool.py` demonstrates:
@@ -238,7 +274,21 @@ The frontend automatically detects approval requests in the SSE stream and polls
 
 - `frontend/src/api/approvalsClient.js` - API client for approval endpoints
 - `frontend/src/components/ApprovalPopup.jsx` - Modal for displaying approvals
-- `frontend/src/hooks/useMCPServer.js` - Manages approval polling state
+- `frontend/src/hooks/useMCPServer.js` - Manages approval polling state (polls every 2 seconds)
+
+### Frontend Modal Components
+
+The app uses modal popups for interactive flows:
+
+- **FlightOptionsModal** (`frontend/src/components/FlightOptionsModal.jsx`): Displays flight search results with clickable cards for selection
+- **BookingConfirmationModal** (`frontend/src/components/BookingConfirmationModal.jsx`): Displays booking confirmation with PNR, flight details, and copy-to-clipboard button
+- **ApprovalPopup** (`frontend/src/components/ApprovalPopup.jsx`): Displays pending approval requests with Approve/Deny buttons
+
+Modals are triggered by structured data markers in the SSE stream:
+- `<!-- STRUCTURED_FLIGHT_OPTIONS: {...} -->`
+- `<!-- STRUCTURED_BOOKING_CONFIRMATION: {...} -->`
+
+These markers are parsed from the response and hidden from the chat display via regex replacement in `useMCPServer.js`.
 
 ## LLM Integration
 
@@ -264,7 +314,7 @@ The `tool_executor` callback is passed from `mcp_server.process_chat_message()` 
 
 ### Model Configuration
 
-Default model: `z-ai/glm-4.7-flash` in `app/config.py`. Change `DEFAULT_MODEL` to use any OpenRouter-supported model.
+Default model: `meta-llama/llama-3.1-8b-instruct` in `app/config.py`. This model was chosen for better function calling capabilities. Change `DEFAULT_MODEL` to use any OpenRouter-supported model.
 
 ## Frontend Architecture
 
@@ -298,6 +348,8 @@ The frontend uses **Tailwind CSS v3** with:
 `useMCPServer()` manages:
 - Message state (array of `{role, content}` objects)
 - Streaming state (`isStreaming`, `currentStreamingContent`)
+- Modal states (`flightOptions`, `bookingConfirmation`)
+- Approval polling state (2-second interval)
 - Error handling and request cancellation
 
 Conversation history is maintained and sent with each message for context.
@@ -321,6 +373,9 @@ Conversation history is maintained and sent with each message for context.
 - **StreamingText.jsx**: Streaming text with cursor animation for in-progress responses
 - **MessageList.jsx**: Scrollable message list with auto-scroll
 - **ChatInput.jsx**: Input form with textarea, send/stop buttons
+- **FlightOptionsModal.jsx**: Flight search results modal with clickable selection cards
+- **BookingConfirmationModal.jsx**: Booking confirmation modal with PNR display and copy button
+- **ApprovalPopup.jsx**: HITL approval modal with Approve/Deny buttons
 
 ### Tailwind Configuration (`tailwind.config.js`)
 
@@ -340,11 +395,17 @@ Custom theme extends:
 5. **Theme context**: `next-themes` provides dark/light mode with localStorage persistence
 6. **HITL polling**: Frontend polls `/api/approvals/pending` every 2 seconds when approval requests detected
 7. **Approval lifecycle**: Request created → pending → approved/denied/expired → completed
+8. **Structured data markers**: Tools can embed structured data in responses using HTML comment markers that frontend parses to trigger modals
 
 ## Common Tasks
 
 ### Debugging tool calls
 Check `app/mcp/server.py:execute_tool()` - it logs tool names and arguments. The LLM decision to call tools happens in `chat_completion_with_tools()`.
+
+### Adding a new tool
+1. Create class in `app/tools/` extending `BaseTool`
+2. Implement required properties and `execute()` method
+3. Register in `MCPServer._register_default_tools()`
 
 ### Adding SSE endpoints
 Use `StreamingResponse` with an async generator:
@@ -369,6 +430,9 @@ If Tailwind classes don't work:
 2. For v3: Ensure `postcss.config.js` uses `tailwindcss: {}` plugin
 4. For react-markdown: Wrap in div, don't use className prop
 5. Clear vite cache: `rm -rf node_modules/.vite`
+
+### Debugging date parsing
+Flight search uses `_normalize_date()` in `flight_search_tool.py` which handles relative dates like "tomorrow", "this Sunday", "next Monday". Check logs for date parsing issues.
 
 ## Docker Deployment
 

@@ -17,6 +17,9 @@ from app.tools.base import BaseTool
 from app.tools.weather import WeatherTool
 from app.tools.loan_calculator import HomeLoanCalculatorTool
 from app.tools.email_tool import SendEmailTool
+from app.tools.joke_tool import JokeTool
+from app.tools.flight_search_tool import FlightSearchTool
+from app.tools.flight_booking_tool import FlightBookingTool
 from app.llm.openrouter_client import llm_client
 
 # Configure logger
@@ -38,6 +41,9 @@ class MCPServer:
         self.register_tool(WeatherTool())
         self.register_tool(HomeLoanCalculatorTool())
         self.register_tool(SendEmailTool())
+        self.register_tool(JokeTool())
+        self.register_tool(FlightSearchTool())
+        self.register_tool(FlightBookingTool())
         logger.info(f"   ✓ Registered {len(self._tools)} tools successfully")
 
     def register_tool(self, tool: BaseTool):

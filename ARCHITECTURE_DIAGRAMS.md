@@ -54,8 +54,11 @@ This document contains visual diagrams showing the architecture and execution fl
 │  │                     MCP Server Layer                         │   │
 │  │  ┌──────────────────────────────────────────────────────┐  │   │
 │  │  │ Tool Registry                                         │  │   │
-│  │  │  • get_weather                                        │  │   │
-│  │  │  • calculate_loan                                     │  │   │
+│  │  │  • get_weather (Mock weather data)                    │  │   │
+│  │  │  • calculate_home_loan (EMI calculator)               │  │   │
+│  │  │  • get_joke (Real API jokes)                          │  │   │
+│  │  │  • search_flights (Flight search)                     │  │   │
+│  │  │  • book_selected_flight (Booking + HITL)              │  │   │
 │  │  │  • + custom tools                                    │  │   │
 │  │  └──────────────────────────────────────────────────────┘  │   │
 │  │  ┌──────────────────────────────────────────────────────┐  │   │
@@ -361,9 +364,12 @@ STEP 13: Display to User
 │  │  ┌───────────────┐  ┌───────────────┐  ┌───────────────┐  │ │
 │  │  │ Tool Registry │  │ Request Router│  │ Orchestrator  │  │ │
 │  │  │               │  │               │  │               │  │ │
-│  │  │ • get_weather │  │ • tools/list  │  │ • process_msg │  │ │
-│  │  │ • loan_calc  │  │ • tools/call  │  │ • tool_exec   │  │ │
-│  │  │ • + more     │  │ • ping        │  │               │  │ │
+│  │  │ • get_weather      │  │ • tools/list  │  │ • process_msg │  │ │
+│  │  │ • calculate_home_loan │  │ • tools/call  │  │ • tool_exec   │  │ │
+│  │  │ • get_joke         │  │ • ping        │  │               │  │ │
+│  │  │ • search_flights   │  │               │  │               │  │ │
+│  │  │ • book_flight      │  │               │  │               │  │ │
+│  │  │ • + more           │  │               │  │               │  │ │
 │  │  └───────────────┘  └───────────────┘  └───────────────┘  │ │
 │  └─────────────────────────────────────────────────────────────┘ │
 │                             │                                    │
@@ -371,6 +377,7 @@ STEP 13: Display to User
 │          ▼                    ▼                    ▼            │
 │  ┌─────────────┐    ┌──────────────┐    ┌──────────────┐      │
 │  │WeatherTool  │    │LoanCalculator│    │  + Your Tool │      │
+│  │JokeTool     │    │FlightSearch  │    │  FlightBook  │      │
 │  │             │    │              │    │              │      │
 │  │• name       │    │• name         │    │• name        │      │
 │  │• description│    │• description  │    │• description │      │
@@ -604,6 +611,9 @@ USER MESSAGE: "What's the weather in Tokyo?"
 │                  ┌────────────────┐    │                    │
 │                  │  WeatherTool   │    │                    │
 │                  │  LoanCalculator│    │                    │
+│                  │  JokeTool      │    │                    │
+│                  │  FlightSearch  │    │                    │
+│                  │  FlightBooking │    │                    │
 │                  │  + Your Tools   │    │                    │
 │                  └────────────────┘    │                    │
 │                  └──────────────────────┘                     │
