@@ -1,51 +1,92 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
+import { useDispatch, useSelector } from 'react-redux';
 import { mcpClient } from '../api/mcpClient';
 import { approvalsClient } from '../api/approvalsClient';
+import {
+  addMessage,
+  setStreaming,
+  appendStreamingContent,
+  completeStreaming,
+  setError as setChatError,
+  clearMessages,
+  selectMessages,
+} from '../store/slices/chatSlice';
+import { logout } from '../store/slices/authSlice';
+import { selectUser } from '../store/slices/authSlice';
+import { useToast } from '../contexts/ToastContext';
+
+const WELCOME_MESSAGE = {
+  role: 'assistant',
+  content: "Hello! I'm your MCP-powered assistant. I can help you with information, check the weather, search flights, and more. Try asking \"What's the weather in Tokyo?\" or \"Find flights from Ahmedabad to Delhi\" to get started!",
+};
 
 /**
  * Custom hook for MCP server connection and chat functionality
  * Includes HITL (Human-in-the-Loop) approval support
+ * Messages state is managed via Redux
  */
 export function useMCPServer() {
-  const [messages, setMessages] = useState([
-    {
-      role: 'assistant',
-      content: 'Hello! I\'m your MCP-powered assistant. I can help you with information, check the weather, search flights, and more. Try asking "What\'s the weather in Tokyo?" or "Find flights from Ahmedabad to Delhi" to get started!',
-    }
-  ]);
-  const [isStreaming, setIsStreaming] = useState(false);
+  const dispatch = useDispatch();
+  const messages = useSelector(selectMessages);
+  const user = useSelector(selectUser);
+  const { showToast } = useToast();
+
+  // Local state for streaming UI only
   const [currentStreamingContent, setCurrentStreamingContent] = useState('');
   const [error, setError] = useState(null);
   const [pendingApprovals, setPendingApprovals] = useState([]);
   const [approvalsNeeded, setApprovalsNeeded] = useState(false);
   const [flightOptions, setFlightOptions] = useState(null);
   const [bookingConfirmation, setBookingConfirmation] = useState(null);
+
   const abortControllerRef = useRef(null);
   const approvalCheckIntervalRef = useRef(null);
+  const fullResponseRef = useRef('');
+  const welcomeInitializedRef = useRef(false);
+
+  // Initialize welcome message if no messages exist (run once)
+  useEffect(() => {
+    if (!welcomeInitializedRef.current && messages.length === 0) {
+      // Check if localStorage already has messages before initializing
+      const storedMessages = localStorage.getItem('chatMessages');
+      if (!storedMessages || storedMessages === '[]') {
+        // Create personalized welcome message
+        const firstName = user?.first_name || '';
+        const greeting = firstName
+          ? `Hello ${firstName}! I'm your MCP-powered assistant. I can help you with information, check the weather, search flights, and more. Try asking "What's the weather in Tokyo?" or "Find flights from Ahmedabad to Delhi" to get started!`
+          : WELCOME_MESSAGE.content;
+
+        dispatch(addMessage({
+          role: 'assistant',
+          content: greeting,
+        }));
+      }
+      welcomeInitializedRef.current = true;
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   /**
    * Send a message to the server
    */
   const sendMessage = useCallback(async (userMessage) => {
-    if (!userMessage.trim() || isStreaming) return;
+    if (!userMessage.trim()) return;
 
-    // Add user message
-    const newUserMessage = { role: 'user', content: userMessage };
-    setMessages(prev => [...prev, newUserMessage]);
+    // Add user message to Redux store
+    dispatch(addMessage({ role: 'user', content: userMessage }));
 
     // Reset streaming state
-    setIsStreaming(true);
+    dispatch(setStreaming(true));
     setCurrentStreamingContent('');
     setError(null);
     setPendingApprovals([]);
     setApprovalsNeeded(false);
+    fullResponseRef.current = '';
 
     // Create abort controller for this request
     abortControllerRef.current = new AbortController();
 
     try {
-      let fullResponse = '';
-      let displayResponse = '';  // Content without structured markers
       const conversationHistory = messages.map(msg => ({
         role: msg.role,
         content: msg.content,
@@ -55,23 +96,23 @@ export function useMCPServer() {
         userMessage,
         conversationHistory,
         (chunk) => {
-          fullResponse += chunk;
+          fullResponseRef.current += chunk;
 
           // Remove structured markers from display content
-          // This hides the raw JSON from the user during streaming
-          displayResponse = fullResponse.replace(/<!-- STRUCTURED_[A-Z_]+: .*? -->/g, '').trim();
+          const displayContent = fullResponseRef.current
+            .replace(/<!-- STRUCTURED_[A-Z_]+: .*? -->/g, '')
+            .trim();
 
-          setCurrentStreamingContent(displayResponse);
+          setCurrentStreamingContent(displayContent);
 
           // Check for approval request marker in the stream
-          if (fullResponse.includes('🔔 **Human Approval Required**')) {
+          if (fullResponseRef.current.includes('🔔 **Human Approval Required**')) {
             setApprovalsNeeded(true);
-            // Start polling for pending approvals
             startApprovalCheck();
           }
 
           // Check for flight options marker in real-time
-          const flightDataMatch = fullResponse.match(/<!-- STRUCTURED_FLIGHT_OPTIONS: (.+?) -->/);
+          const flightDataMatch = fullResponseRef.current.match(/<!-- STRUCTURED_FLIGHT_OPTIONS: (.+?) -->/);
           if (flightDataMatch) {
             try {
               const flightData = JSON.parse(flightDataMatch[1]);
@@ -82,7 +123,7 @@ export function useMCPServer() {
           }
 
           // Check for booking confirmation marker in real-time
-          const bookingDataMatch = fullResponse.match(/<!-- STRUCTURED_BOOKING_CONFIRMATION: (.+?) -->/);
+          const bookingDataMatch = fullResponseRef.current.match(/<!-- STRUCTURED_BOOKING_CONFIRMATION: (.+?) -->/);
           if (bookingDataMatch) {
             try {
               const bookingData = JSON.parse(bookingDataMatch[1]);
@@ -95,7 +136,7 @@ export function useMCPServer() {
       );
 
       // Final check for structured data after streaming completes
-      const flightDataMatch = fullResponse.match(/<!-- STRUCTURED_FLIGHT_OPTIONS: (.+?) -->/);
+      const flightDataMatch = fullResponseRef.current.match(/<!-- STRUCTURED_FLIGHT_OPTIONS: (.+?) -->/);
       if (flightDataMatch) {
         try {
           const flightData = JSON.parse(flightDataMatch[1]);
@@ -105,8 +146,7 @@ export function useMCPServer() {
         }
       }
 
-      // Final check for booking confirmation
-      const bookingDataMatch = fullResponse.match(/<!-- STRUCTURED_BOOKING_CONFIRMATION: (.+?) -->/);
+      const bookingDataMatch = fullResponseRef.current.match(/<!-- STRUCTURED_BOOKING_CONFIRMATION: (.+?) -->/);
       if (bookingDataMatch) {
         try {
           const bookingData = JSON.parse(bookingDataMatch[1]);
@@ -116,32 +156,54 @@ export function useMCPServer() {
         }
       }
 
-      // Add assistant message with cleaned response (without markers)
-      const assistantMessage = { role: 'assistant', content: displayResponse };
-      setMessages(prev => [...prev, assistantMessage]);
+      // Add assistant message to Redux with cleaned response
+      const displayContent = fullResponseRef.current
+        .replace(/<!-- STRUCTURED_[A-Z_]+: .*? -->/g, '')
+        .trim();
+
+      if (displayContent) {
+        dispatch(addMessage({ role: 'assistant', content: displayContent }));
+      }
     } catch (err) {
       console.error('Error sending message:', err);
+
+      // Handle unauthorized error
+      if (err.message === 'UNAUTHORIZED') {
+        dispatch(logout());
+        setError('Session expired. Please log in again.');
+        return;
+      }
+
       setError(err.message || 'Failed to send message');
     } finally {
-      setIsStreaming(false);
+      dispatch(setStreaming(false));
+      dispatch(completeStreaming());
       setCurrentStreamingContent('');
+      fullResponseRef.current = '';
       abortControllerRef.current = null;
       stopApprovalCheck();
     }
-  }, [messages, isStreaming]);
+  }, [messages, dispatch]);
 
   /**
-   * Clear all messages
+   * Clear all messages from Redux store
    */
-  const clearMessages = useCallback(() => {
-    setMessages([
-      {
-        role: 'assistant',
-        content: 'Conversation cleared. How can I help you today?',
-      }
-    ]);
+  const handleClearMessages = useCallback(() => {
+    dispatch(clearMessages());
+
+    // Show toast notification
+    showToast("Conversation cleared", "success", 2000);
+
+    // Create personalized greeting with user's name
+    const firstName = user?.first_name || 'there';
+    const greeting = `Hello ${firstName}! I'm your MCP assistant. How can I help you today?`;
+
+    dispatch(addMessage({
+      role: 'assistant',
+      content: greeting,
+    }));
     setError(null);
-  }, []);
+  }, [dispatch, user, showToast]);
 
   /**
    * Cancel current request
@@ -149,23 +211,20 @@ export function useMCPServer() {
   const cancelRequest = useCallback(() => {
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
-      setIsStreaming(false);
+      dispatch(setStreaming(false));
+      dispatch(completeStreaming());
       setCurrentStreamingContent('');
+      fullResponseRef.current = '';
       stopApprovalCheck();
     }
-  }, []);
+  }, [dispatch]);
 
   /**
    * Start checking for pending approvals
    */
   const startApprovalCheck = useCallback(() => {
-    // Clear any existing interval
     stopApprovalCheck();
-
-    // Check immediately
     checkPendingApprovals();
-
-    // Then poll every 2 seconds
     approvalCheckIntervalRef.current = setInterval(() => {
       checkPendingApprovals();
     }, 2000);
@@ -190,7 +249,6 @@ export function useMCPServer() {
       if (data.approvals && data.approvals.length > 0) {
         setPendingApprovals(data.approvals);
       } else {
-        // No pending approvals, might have all been processed
         if (pendingApprovals.length > 0) {
           setPendingApprovals([]);
           setApprovalsNeeded(false);
@@ -198,9 +256,14 @@ export function useMCPServer() {
         }
       }
     } catch (err) {
+      // Handle unauthorized error silently
+      if (err.message === 'UNAUTHORIZED') {
+        dispatch(logout());
+        return;
+      }
       console.error('Error checking pending approvals:', err);
     }
-  }, [pendingApprovals.length]);
+  }, [pendingApprovals.length, dispatch]);
 
   /**
    * Handle approval completion (all approvals processed)
@@ -213,13 +276,9 @@ export function useMCPServer() {
 
   /**
    * Handle flight selection from FlightOptionsModal
-   * Sends a message to the chat indicating the user's selection
    */
   const handleFlightSelect = useCallback(async (flight) => {
-    // Close the flight options modal
     setFlightOptions(null);
-
-    // Send a message with the user's flight selection
     const selectionMessage = `I select flight ${flight.flight_id}`;
     await sendMessage(selectionMessage);
   }, [sendMessage]);
@@ -245,13 +304,16 @@ export function useMCPServer() {
     };
   }, [stopApprovalCheck]);
 
+  // Get streaming state from Redux
+  const isStreaming = useSelector((state) => state.chat.isStreaming);
+
   return {
     messages,
     isStreaming,
     currentStreamingContent,
     error,
     sendMessage,
-    clearMessages,
+    clearMessages: handleClearMessages,
     cancelRequest,
     pendingApprovals,
     approvalsNeeded,

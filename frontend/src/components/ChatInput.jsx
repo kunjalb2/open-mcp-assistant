@@ -35,7 +35,7 @@ export function ChatInput({ onSendMessage, disabled, onCancel }) {
 
   return (
     <div className="border-t border-white/10 dark:border-white/10 p-4 bg-black/20 dark:bg-white/5">
-      <form onSubmit={handleSubmit} className="max-w-3xl mx-auto flex gap-3 items-end">
+      <form onSubmit={handleSubmit} className="max-w-7xl mx-auto flex gap-3 items-end">
         <textarea
           ref={textareaRef}
           value={input}

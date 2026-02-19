@@ -19,8 +19,13 @@ export class ApprovalsClient {
    * @returns {Promise<{approvals: Array}>} List of pending approvals
    */
   async getPendingApprovals() {
-    const response = await fetch(`${this.baseUrl}/approvals/pending`);
+    const response = await fetch(`${this.baseUrl}/approvals/pending`, {
+      credentials: 'include',
+    });
     if (!response.ok) {
+      if (response.status === 401) {
+        throw new Error('UNAUTHORIZED');
+      }
       throw new Error(`Failed to fetch pending approvals: ${response.statusText}`);
     }
     return await response.json();
@@ -39,10 +44,14 @@ export class ApprovalsClient {
       headers: {
         'Content-Type': 'application/json',
       },
+      credentials: 'include',
       body: JSON.stringify(approvalRequest),
     });
 
     if (!response.ok) {
+      if (response.status === 401) {
+        throw new Error('UNAUTHORIZED');
+      }
       throw new Error(`Failed to send approval: ${response.statusText}`);
     }
 

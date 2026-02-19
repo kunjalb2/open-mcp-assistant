@@ -22,6 +22,22 @@ class Config:
     HOST: str = os.getenv("HOST", "0.0.0.0")
     PORT: int = int(os.getenv("PORT", "8000"))
     RELOAD: bool = os.getenv("RELOAD", "true").lower() == "true"
+    DEBUG_SQL: bool = os.getenv("DEBUG_SQL", "false").lower() == "true"
+
+    # Database settings
+    POSTGRES_HOST: str = os.getenv("POSTGRES_HOST", "localhost")
+    POSTGRES_PORT: int = int(os.getenv("POSTGRES_PORT", "5432"))
+    POSTGRES_DB: str = os.getenv("POSTGRES_DB", "mcp_chat")
+    POSTGRES_USER: str = os.getenv("POSTGRES_USER", "postgres")
+    POSTGRES_PASSWORD: str = os.getenv("POSTGRES_PASSWORD", "postgres")
+
+    # JWT settings
+    SECRET_KEY: str = os.getenv("SECRET_KEY", "change-this-secret-key-in-production")
+    ALGORITHM: str = os.getenv("ALGORITHM", "HS256")
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "1440"))
+
+    # Cookie settings
+    COOKIE_NAME: str = os.getenv("COOKIE_NAME", "access_token")
 
     @classmethod
     def validate(cls) -> tuple[bool, Optional[str]]:

@@ -35,7 +35,7 @@ export function MessageList({ messages, streamingContent, isStreaming }) {
       className="flex-1 overflow-y-auto overflow-x-hidden custom-scrollbar"
       style={{ padding: '1rem', WebkitOverflowScrolling: 'touch' }}
     >
-      <div className="flex flex-col gap-4 max-w-3xl mx-auto w-full min-h-0">
+      <div className="flex flex-col gap-4 max-w-7xl mx-auto w-full min-h-0">
         {messages.map((message, index) => (
           <ChatMessage
             key={index}

@@ -71,12 +71,13 @@ class MCPServer:
             for tool in self._tools.values()
         ]
 
-    async def execute_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    async def execute_tool(self, name: str, arguments: dict[str, Any], user_id: int | None = None) -> dict[str, Any]:
         """Execute a tool by name.
 
         Args:
             name: Tool name
             arguments: Tool arguments
+            user_id: Optional user ID for authenticated requests
 
         Returns:
             Tool execution result
@@ -94,6 +95,11 @@ class MCPServer:
 
         try:
             logger.info(f"   ⚙️  Running {name}...")
+
+            # Set user_id on FlightBookingTool if provided
+            if user_id is not None and isinstance(tool, FlightBookingTool):
+                tool.set_user_id(user_id)
+
             result = await tool.execute(**arguments)
             logger.info(f"   ✅ Tool executed successfully")
             logger.debug(f"   Result: {json.dumps(result, indent=2)}")
@@ -214,17 +220,21 @@ class MCPServer:
         self,
         message: str,
         conversation_history: list[dict[str, Any]] | None = None,
+        user_id: int | None = None,
     ) -> AsyncGenerator[str, None]:
         """Process a chat message with LLM and tool support.
 
         Args:
             message: User message
             conversation_history: Optional conversation history
+            user_id: Optional user ID for authenticated requests
 
         Yields:
             Response content chunks
         """
         logger.info("🤖 MCP Server: Processing chat message")
+        if user_id:
+            logger.debug(f"   User ID: {user_id}")
         logger.debug(f"   Message: {message[:100]}{'...' if len(message) > 100 else ''}")
 
         messages = conversation_history or []
@@ -235,7 +245,7 @@ class MCPServer:
 
         async def tool_executor(name: str, args: dict) -> dict:
             logger.info(f"   🔄 Tool executor called: {name}")
-            return await self.execute_tool(name, args)
+            return await self.execute_tool(name, args, user_id=user_id)
 
         logger.info("   📡 Sending to LLM client...")
         async for chunk in llm_client.chat_completion_with_tools(

@@ -21,6 +21,7 @@ export class MCPClient {
       headers: {
         'Content-Type': 'application/json',
       },
+      credentials: 'include',
       body: JSON.stringify({
         message,
         conversation_history: conversationHistory,
@@ -28,6 +29,10 @@ export class MCPClient {
     });
 
     if (!response.ok) {
+      if (response.status === 401) {
+        // Unauthorized - redirect to login or trigger logout
+        throw new Error('UNAUTHORIZED');
+      }
       throw new Error(`HTTP error! status: ${response.status}`);
     }
 
@@ -53,8 +58,13 @@ export class MCPClient {
    * @returns {Promise<Array>} List of tools
    */
   async getTools() {
-    const response = await fetch(`${this.baseUrl}/tools`);
+    const response = await fetch(`${this.baseUrl}/tools`, {
+      credentials: 'include',
+    });
     if (!response.ok) {
+      if (response.status === 401) {
+        return null;
+      }
       throw new Error(`HTTP error! status: ${response.status}`);
     }
     const data = await response.json();
@@ -66,7 +76,9 @@ export class MCPClient {
    * @returns {Promise<Object>} Health status
    */
   async healthCheck() {
-    const response = await fetch(`${this.baseUrl}/chat/../health`);
+    const response = await fetch(`${this.baseUrl}/chat/../health`, {
+      credentials: 'include',
+    });
     if (!response.ok) {
       throw new Error(`HTTP error! status: ${response.status}`);
     }

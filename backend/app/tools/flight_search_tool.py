@@ -1,15 +1,19 @@
 """Flight search tool for MCP chat application.
 
 This tool searches for available flights between cities on a specific date.
-Uses mock data from flight_data module.
+Uses database for dynamic flight data.
 """
 
 import json
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, date
 from typing import Any
 
-from app.data.flight_data import generate_flights, get_city_info, get_all_cities
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.database.connection import get_db_context
+from app.database.models import City, Flight, Route, Airline
 from app.tools.base import BaseTool
 
 logger = logging.getLogger(__name__)
@@ -25,13 +29,11 @@ DAYS_OF_WEEK = {
     "sunday": 6,
 }
 
-logger = logging.getLogger(__name__)
-
 
 class FlightSearchTool(BaseTool):
     """Search for flights between cities on a specific date.
 
-    This tool uses mock data to generate realistic flight options
+    This tool uses database data to generate realistic flight options
     with airlines, times, and pricing.
     """
 
@@ -155,6 +157,93 @@ class FlightSearchTool(BaseTool):
         # Could not parse
         return False, f"Could not understand date: '{date_str}'. Try specific dates like '2026-02-20' or relative dates like 'tomorrow', 'this Sunday', 'next Monday'", None
 
+    async def _get_city_by_name(self, session: AsyncSession, city_name: str) -> City | None:
+        """Get a city by name from the database.
+
+        Args:
+            session: Database session
+            city_name: City name (case-insensitive)
+
+        Returns:
+            City object or None
+        """
+        result = await session.execute(
+            select(City).where(City.name.ilike(city_name))
+        )
+        return result.scalars().first()
+
+    async def _search_flights_from_db(
+        self,
+        from_city: str,
+        to_city: str,
+    ) -> list[dict[str, Any]]:
+        """Search for flights between two cities from the database.
+
+        Args:
+            from_city: Origin city name
+            to_city: Destination city name
+
+        Returns:
+            List of flight dictionaries
+        """
+        from sqlalchemy.orm import selectinload
+
+        async with get_db_context() as session:
+            # Get cities
+            origin_city = await self._get_city_by_name(session, from_city)
+            dest_city = await self._get_city_by_name(session, to_city)
+
+            if not origin_city or not dest_city:
+                logger.warning(f"Cities not found: {from_city} -> {to_city}")
+                return []
+
+            # Get route
+            result = await session.execute(
+                select(Route).where(
+                    Route.origin_city_id == origin_city.id,
+                    Route.destination_city_id == dest_city.id,
+                )
+            )
+            route = result.scalars().first()
+
+            if not route:
+                logger.warning(f"Route not found: {from_city} -> {to_city}")
+                return []
+
+            # Get flights for this route with eager-loaded airline
+            result = await session.execute(
+                select(Flight)
+                .options(selectinload(Flight.airline))
+                .where(Flight.route_id == route.id)
+                .order_by(Flight.price)
+                .limit(10)
+            )
+            flights = result.scalars().all()
+
+            # Convert to dict format within async context
+            flight_list = []
+            for flight in flights:
+                flight_list.append({
+                    "flight_id": f"{flight.airline.code}-{flight.flight_number}",
+                    "flight_db_id": flight.id,
+                    "airline": flight.airline.name,
+                    "airline_code": flight.airline.code,
+                    "airline_color": flight.airline.color_code,
+                    "flight_number": flight.flight_number,
+                    "from_city": origin_city.name,
+                    "to_city": dest_city.name,
+                    "from_code": origin_city.code,
+                    "to_code": dest_city.code,
+                    "departure": flight.departure_time,
+                    "arrival": flight.arrival_time,
+                    "duration": f"{flight.duration_minutes // 60}h {flight.duration_minutes % 60}m",
+                    "duration_minutes": flight.duration_minutes,
+                    "price": flight.price,
+                    "available_seats": flight.available_seats,
+                })
+
+            return flight_list
+
     async def execute(
         self, from_city: str, to_city: str, date: str, passengers: int = 1, **kwargs: Any
     ) -> dict[str, Any]:
@@ -200,22 +289,6 @@ class FlightSearchTool(BaseTool):
         from_city_normalized = " ".join(word.capitalize() for word in from_city.lower().split())
         to_city_normalized = " ".join(word.capitalize() for word in to_city.lower().split())
 
-        # Validate cities
-        from_info = get_city_info(from_city_normalized)
-        to_info = get_city_info(to_city_normalized)
-
-        if not from_info:
-            return {
-                "success": False,
-                "error": f"Origin city '{from_city}' not found. Please check the city name.",
-            }
-
-        if not to_info:
-            return {
-                "success": False,
-                "error": f"Destination city '{to_city}' not found. Please check the city name.",
-            }
-
         # Check if same city
         if from_city_normalized == to_city_normalized:
             return {
@@ -223,14 +296,21 @@ class FlightSearchTool(BaseTool):
                 "error": "Origin and destination cities cannot be the same.",
             }
 
-        # Generate flights
-        flights = generate_flights(from_city_normalized, to_city_normalized, count=4)
+        # Search flights from database
+        flights_result = await self._search_flights_from_db(from_city_normalized, to_city_normalized)
 
-        if not flights:
+        if not flights_result:
             return {
                 "success": False,
-                "error": "No flights found for this route.",
+                "error": "No flights found for this route. Please try different cities.",
             }
+
+        # Limit to 4 flights for display
+        flights = flights_result[:4]
+
+        # Get city codes from the first flight (already fetched)
+        from_code = flights[0].get("from_code")
+        to_code = flights[0].get("to_code")
 
         # Format date for display
         formatted_date = parsed_date.strftime("%B %d, %Y")
@@ -258,8 +338,8 @@ class FlightSearchTool(BaseTool):
             "success": True,
             "from_city": from_city_normalized,
             "to_city": to_city_normalized,
-            "from_code": from_info["code"],
-            "to_code": to_info["code"],
+            "from_code": from_code,
+            "to_code": to_code,
             "date": date,
             "formatted_date": formatted_date,
             "day_of_week": day_of_week,

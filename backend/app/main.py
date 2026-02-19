@@ -2,7 +2,7 @@
 
 import logging
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, Request, HTTPException
+from fastapi import FastAPI, Request, HTTPException, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
@@ -16,12 +16,17 @@ from app.mcp.protocol import (
     MCPErrorCode,
 )
 from app.approval import approval_store
+from app.auth.router import auth_router
+from app.bookings.router import bookings_router
+from app.auth.dependencies import get_current_user
+from app.database.models import User
+from app.database.connection import init_db, close_db
 
 # Configure logging
 logging.basicConfig(
     level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-    datefmt='%Y-%m-%d %H:%M:%S'
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+    datefmt="%Y-%m-%d %H:%M:%S",
 )
 logger = logging.getLogger(__name__)
 
@@ -49,6 +54,17 @@ async def lifespan(app: FastAPI):
         logger.error(f"❌ Invalid configuration: {error}")
         raise ValueError(f"Invalid configuration: {error}")
 
+    # Initialize database
+    try:
+        await init_db()
+        logger.info("✅ Database initialized")
+    except Exception as e:
+        logger.error(f"❌ Failed to initialize database: {e}")
+        # Don't fail startup - allow running without DB for development
+        logger.warning(
+            "⚠️  Continuing without database - flight features will be limited"
+        )
+
     logger.info("=" * 60)
     logger.info("🚀 MCP Chat Server Starting")
     logger.info("=" * 60)
@@ -63,6 +79,7 @@ async def lifespan(app: FastAPI):
     yield
 
     logger.info("🛑 MCP Chat Server shutting down")
+    await close_db()
 
 
 # Create FastAPI app
@@ -80,22 +97,24 @@ app.add_middleware(
         config.FRONTEND_URL,
         "http://localhost:5173",
         "http://127.0.0.1:5173",
+        "http://localhost:5174",
+        "http://127.0.0.1:5174",
     ],
-    allow_credentials=True,
+    allow_credentials=True,  # Important for cookies
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Include auth router
+app.include_router(auth_router)
+app.include_router(bookings_router)
 
 
 @app.get("/")
 async def root():
     """Health check endpoint."""
     logger.debug("Health check requested")
-    return {
-        "status": "ok",
-        "service": "MCP Chat Application",
-        "version": "1.0.0"
-    }
+    return {"status": "ok", "service": "MCP Chat Application", "version": "1.0.0"}
 
 
 @app.get("/health")
@@ -126,7 +145,9 @@ async def mcp_endpoint(request: Request):
         response = await mcp_server.handle_request(jsonrpc_request)
 
         if response.error:
-            logger.warning(f"⚠️  MCP Error: {response.error.code} - {response.error.message}")
+            logger.warning(
+                f"⚠️  MCP Error: {response.error.code} - {response.error.message}"
+            )
         else:
             logger.info(f"✅ MCP Response sent successfully")
 
@@ -135,8 +156,7 @@ async def mcp_endpoint(request: Request):
     except ValueError as e:
         logger.error(f"❌ Parse error: {str(e)}")
         return JSONRPCResponse(
-            id=None,
-            error=JSONRPCError(code=MCPErrorCode.PARSE_ERROR, message=str(e))
+            id=None, error=JSONRPCError(code=MCPErrorCode.PARSE_ERROR, message=str(e))
         ).model_dump()
     except Exception as e:
         logger.error(f"❌ Internal error: {str(e)}", exc_info=True)
@@ -147,20 +167,29 @@ async def mcp_endpoint(request: Request):
 
 
 @app.post("/api/chat")
-async def chat_endpoint(chat: ChatMessage):
+async def chat_endpoint(
+    chat: ChatMessage,
+    current_user: User = Depends(get_current_user),
+):
     """Send a chat message and get a streaming response.
 
     This endpoint:
-    1. Accepts a user message
-    2. Processes it with the LLM
-    3. Automatically executes tools if needed
-    4. Streams the response via SSE
+    1. Requires authentication (JWT token via cookie or header)
+    2. Accepts a user message
+    3. Processes it with the LLM
+    4. Automatically executes tools if needed
+    5. Streams the response via SSE
     """
-    message_preview = chat.message[:50] + "..." if len(chat.message) > 50 else chat.message
+    message_preview = (
+        chat.message[:50] + "..." if len(chat.message) > 50 else chat.message
+    )
     logger.info("=" * 60)
     logger.info("💬 New Chat Request")
-    logger.info(f"   Message: \"{message_preview}\"")
-    logger.info(f"   History length: {len(chat.conversation_history) if chat.conversation_history else 0} messages")
+    logger.info(f"   User: {current_user.email} (ID: {current_user.id})")
+    logger.info(f'   Message: "{message_preview}"')
+    logger.info(
+        f"   History length: {len(chat.conversation_history) if chat.conversation_history else 0} messages"
+    )
     logger.info("=" * 60)
 
     async def generate():
@@ -170,6 +199,7 @@ async def chat_endpoint(chat: ChatMessage):
             async for chunk in mcp_server.process_chat_message(
                 message=chat.message,
                 conversation_history=chat.conversation_history,
+                user_id=current_user.id,
             ):
                 chunk_count += 1
                 if chunk_count % 10 == 0:
@@ -242,7 +272,9 @@ async def handle_approval(decision: ApprovalDecision):
     Returns:
         Status of the approval action
     """
-    logger.info(f"🔔 Approval decision received: {decision.request_id} -> {'APPROVE' if decision.approved else 'DENY'}")
+    logger.info(
+        f"🔔 Approval decision received: {decision.request_id} -> {'APPROVE' if decision.approved else 'DENY'}"
+    )
 
     approval_store.cleanup()
 
@@ -262,12 +294,12 @@ async def handle_approval(decision: ApprovalDecision):
     if not success:
         raise HTTPException(
             status_code=404,
-            detail="Approval request not found, expired, or already processed"
+            detail="Approval request not found, expired, or already processed",
         )
 
     return {
         "status": "approved" if decision.approved else "denied",
-        "request_id": decision.request_id
+        "request_id": decision.request_id,
     }
 
 
